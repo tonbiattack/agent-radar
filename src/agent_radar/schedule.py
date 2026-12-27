@@ -7,8 +7,10 @@ import os
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
 
 from .util import to_iso
 
@@ -87,3 +89,40 @@ class RunLock:
         except OSError:
             return False
         return True
+
+
+def next_daily_run(daily_at: str | None, timezone_name: str, now: datetime) -> datetime | None:
+    """Return the next occurrence of a local HH:MM schedule in UTC."""
+    if not daily_at:
+        return None
+    hour_text, minute_text = daily_at.split(":", 1)
+    hour, minute = int(hour_text), int(minute_text)
+    zone = ZoneInfo(timezone_name)
+    local_now = now.astimezone(zone)
+    candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= local_now:
+        candidate = candidate + timedelta(days=1)
+    return candidate.astimezone(ZoneInfo("UTC"))
+
+
+def lock_status(path: Path) -> dict[str, Any]:
+    """Read the current lock without creating or modifying it."""
+    try:
+        stat = path.stat()
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"held": False, "path": str(path)}
+    except OSError as exc:
+        return {"held": True, "path": str(path), "error": f"{type(exc).__name__}: {exc}"}
+    try:
+        owner = json.loads(raw)
+    except json.JSONDecodeError:
+        owner = {}
+    if not isinstance(owner, dict):
+        owner = {}
+    return {
+        "held": True,
+        "path": str(path),
+        "age_seconds": max(0, int(time.time() - stat.st_mtime)),
+        "owner": owner,
+    }

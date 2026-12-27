@@ -19,6 +19,22 @@ from .base import CollectionBatch, CollectionChunk, Collector
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _SKIP_DIRS = {"node_modules", "__pycache__", ".venv", ".git", ".hg", ".svn"}
+_GENERATED_DIRS = {"logs", "outputs"}
+_AI_CONTEXT_FILES = {"AGENTS.md", "state.json"}
+_FRONT_MATTER_KEYS = (
+    "title",
+    "source",
+    "doc_id",
+    "drive_modified",
+    "synced_at",
+    "created",
+    "format",
+    "kind",
+    "conflict_of",
+    "generated_by",
+    "tags",
+    "aliases",
+)
 
 
 class LocalCollector(Collector):
@@ -59,8 +75,17 @@ class LocalCollector(Collector):
             current_files: dict[str, dict[str, Any]] = dict(previous_files)
             seen_files: set[str] = set()
             emitted_any = False
+            is_ai_context = local.skip_generated_files and _is_ai_context_root(root)
 
-            for rel_path in self._iter_files(root, local.extensions, local.exclude_globs, batch):
+            for rel_path in self._iter_files(
+                root,
+                local.extensions,
+                local.exclude_globs,
+                batch,
+                skip_generated_dirs=is_ai_context,
+            ):
+                if is_ai_context and rel_path in _AI_CONTEXT_FILES:
+                    continue
                 seen_files.add(rel_path)
                 path = root / rel_path
                 try:
@@ -145,12 +170,16 @@ class LocalCollector(Collector):
         extensions: list[str],
         exclude_globs: list[str],
         batch: CollectionBatch,
+        *,
+        skip_generated_dirs: bool = False,
     ) -> list[str]:
         found: list[str] = []
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             kept_dirs = []
             for name in dirnames:
                 if name.startswith(".") or name in _SKIP_DIRS:
+                    continue
+                if skip_generated_dirs and name in _GENERATED_DIRS:
                     continue
                 candidate = Path(dirpath) / name
                 if candidate.is_symlink():
@@ -222,6 +251,10 @@ class LocalCollector(Collector):
         max_chars: int,
         sensitivity: str,
     ) -> tuple[list[Observation], list[str]]:
+        front_matter, body, line_offset = _parse_front_matter(text)
+        if config.collectors.local.skip_generated_files and _is_generated_agent_radar(body, front_matter):
+            return [], []
+        context_metadata, context_uri, occurred_at = _context_metadata(front_matter)
         observations: list[Observation] = []
         sections: list[tuple[str, list[tuple[int, str]]]] = []
         heading_stack: list[tuple[int, str]] = []
@@ -234,7 +267,7 @@ class LocalCollector(Collector):
                 sections.append((current_title, current_lines))
             current_lines = []
 
-        for index, line in enumerate(text.splitlines(), start=1):
+        for index, line in enumerate(body.splitlines(), start=line_offset + 1):
             match = _HEADING_RE.match(line)
             if match:
                 flush()
@@ -263,6 +296,7 @@ class LocalCollector(Collector):
                 source_id = f"{root_label}/{rel_path}#{source_suffix}"
                 locator = f"local:{root_label}/{rel_path}#L{piece_start}-L{piece_end}"
                 metadata = {
+                    **context_metadata,
                     "root": root_key,
                     "path": rel_path,
                     "line_start": piece_start,
@@ -270,13 +304,13 @@ class LocalCollector(Collector):
                     "section": section_title,
                     "locator": locator,
                     "format": "markdown",
-                    "source_uri": f"local:{root_label}/{rel_path}",
+                    "source_uri": context_uri or f"local:{root_label}/{rel_path}",
                 }
                 observation, _counts = self._make_observation(
                     rel_path=rel_path,
                     source_id=source_id,
                     text=piece_text,
-                    occurred_at=None,
+                    occurred_at=occurred_at,
                     now=now,
                     config=config,
                     metadata=metadata,
@@ -368,6 +402,65 @@ def _slugify(value: str) -> str:
     slug = re.sub(r"[^\w\u3040-\u30ff\u3400-\u9fff]+", "-", normalized, flags=re.UNICODE)
     slug = re.sub(r"-+", "-", slug).strip("-")
     return slug or "section"
+
+
+def _is_ai_context_root(root: Path) -> bool:
+    return (
+        (root / "state.json").is_file()
+        and (root / "AGENTS.md").is_file()
+        and (root / "conversations").is_dir()
+    )
+
+
+def _parse_front_matter(text: str) -> tuple[dict[str, str], str, int]:
+    """Parse a simple leading YAML-style front matter block, preserving line offsets."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, text, 0
+    for index in range(1, len(lines)):
+        if lines[index].strip() not in {"---", "..."}:
+            continue
+        metadata: dict[str, str] = {}
+        for line in lines[1:index]:
+            if ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            key = key.strip()
+            if key:
+                metadata[key] = value.strip().strip('"').strip("'")
+        return metadata, "\n".join(lines[index + 1 :]), index + 1
+    return {}, text, 0
+
+
+def _context_metadata(front_matter: dict[str, str]) -> tuple[dict[str, Any], str | None, datetime | None]:
+    if not front_matter:
+        return {}, None, None
+    metadata = {key: front_matter[key] for key in _FRONT_MATTER_KEYS if front_matter.get(key)}
+    if metadata.get("format"):
+        metadata["source_format"] = metadata.pop("format")
+    source = front_matter.get("source")
+    doc_id = front_matter.get("doc_id")
+    source_uri = None
+    if source or doc_id:
+        source_uri = f"ai-context:{source or 'unknown'}/{doc_id or 'unknown'}"
+    occurred_at = None
+    for key in ("created", "drive_modified", "synced_at"):
+        raw = front_matter.get(key)
+        if raw:
+            try:
+                occurred_at = parse_iso(raw)
+            except ValueError:
+                occurred_at = None
+            if occurred_at is not None:
+                break
+    return metadata, source_uri, occurred_at
+
+
+def _is_generated_agent_radar(body: str, front_matter: dict[str, str]) -> bool:
+    if front_matter.get("generated_by") == "agent-radar":
+        return True
+    stripped = body.lstrip()
+    return stripped.startswith("# agent-radar digest (") or stripped.startswith("# Handoff: ")
 
 
 def _split_lines(lines: list[tuple[int, str]], max_chars: int) -> list[tuple[str, int, int]]:

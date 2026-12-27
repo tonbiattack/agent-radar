@@ -6,6 +6,7 @@
 # log_level = "WARNING"
 # data_dir = "data"
 # lock_ttl_seconds = 43200
+# schedule_daily_at = "09:00"  # used by doctor/health; external schedulers still trigger scan
 
 [collectors.local]
 enabled = false
@@ -45,6 +46,24 @@ retry_base_seconds = 1.0
 retry_max_seconds = 30.0
 verify_readme = true
 verify_open_issues = true
+
+[analysis.auto_research]
+# Opt-in public OSS discovery after a successful scan. Sends only a generalized query.
+enabled = false
+categories = ["repeated_friction", "automation", "oss_discovery"]
+per_scan_limit = 1
+daily_limit = 3
+cache_days = 7
+max_query_chars = 120
+
+[integrations.agent_hub]
+# Local-only outbox. No direct Slack or agent API calls.
+enabled = false
+# outbox_dir = "outbox/agent-hub"  # relative paths resolve against this config file
+contract_version = "1"
+max_items = 20
+include_review_candidates = true
+include_execution_requests = true
 
 [privacy]
 allow_sensitive_sources = false

@@ -196,3 +196,90 @@ def test_cli_rejects_unknown_feedback_decision(tmp_path: Path, monkeypatch) -> N
     )
     assert result.exit_code == 1
     assert "unknown decision" in result.output
+
+
+def test_cli_health_reports_review_and_partial_failure(tmp_path: Path, monkeypatch) -> None:
+    from datetime import timedelta
+
+    from agent_radar.config import load_config
+    from agent_radar.service import record_run
+
+    notes = _notes(tmp_path)
+    config_path, data_dir = _write_config(tmp_path, notes)
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("agent_radar.cli.utcnow", lambda: now)
+    runner = CliRunner()
+    global_options = ["--config", str(config_path)]
+
+    assert runner.invoke(app, [*global_options, "scan", "--mock"]).exit_code == 0
+    result = runner.invoke(app, [*global_options, "health", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["status"] == "ok"
+    assert payload["latest_scan_partial"] is False
+    assert payload["latest_successful_scan"] is not None
+    assert payload["unreviewed_opportunities"] == 1
+
+    database = Database(data_dir / "agent-radar.db")
+    try:
+        config, _ = load_config(config_path)
+        record_run(
+            database,
+            config,
+            started_at=now,
+            ended_at=now + timedelta(hours=1),
+            source_status={"local": {"ok": False, "error": "failed"}},
+            analyzer_status="success",
+        )
+    finally:
+        database.close()
+
+    result = runner.invoke(app, [*global_options, "health", "--json"])
+    assert result.exit_code == 1, result.output
+    degraded = json.loads(result.output)
+    assert degraded["status"] == "degraded"
+    assert degraded["latest_scan_partial"] is True
+    assert degraded["latest_successful_scan"] is not None
+
+
+def test_cli_agent_hub_outbox_is_idempotent(tmp_path: Path, monkeypatch) -> None:
+    notes = _notes(tmp_path)
+    data_dir = tmp_path / "data"
+    outbox = tmp_path / "outbox"
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        f"""[general]
+timezone = "UTC"
+data_dir = "{data_dir.as_posix()}"
+
+[collectors.local]
+enabled = true
+roots = [{{ path = "{notes.as_posix()}", sensitivity = "normal" }}]
+
+[collectors.github]
+enabled = false
+
+[integrations.agent_hub]
+enabled = true
+outbox_dir = "{outbox.as_posix()}"
+""",
+        encoding="utf-8",
+    )
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("agent_radar.cli.utcnow", lambda: now)
+    runner = CliRunner()
+    global_options = ["--config", str(config_path)]
+
+    assert runner.invoke(app, [*global_options, "scan", "--mock"]).exit_code == 0
+    result = runner.invoke(app, [*global_options, "agent-hub", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["written"] == 1
+    assert len(list(outbox.glob("*.json"))) == 1
+
+    second = runner.invoke(app, [*global_options, "agent-hub", "--json"])
+    assert second.exit_code == 0, second.output
+    second_payload = json.loads(second.output)
+    assert second_payload["written"] == 0
+    assert second_payload["existing"] == 1
+    assert len(list(outbox.glob("*.json"))) == 1

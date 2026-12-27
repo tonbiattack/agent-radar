@@ -27,11 +27,13 @@ from .analysis.validation import (
     load_result_file,
     validate_result_data,
 )
+from .auto_research import AutoResearchOutcome, research_today_count, run_auto_research
 from .collectors.base import Collector
 from .collectors.github import GitHubCollector
 from .collectors.local import LocalCollector
 from .config import AppConfig, config_version, resolve_data_dir
-from .models import ScanRun
+from .integrations.agent_hub import resolve_outbox_dir
+from .models import ScanRun, Status
 from .output.digest import DigestResult, build_digest, record_digest_delivery
 from .output.handoff import HandoffError, build_handoff
 from .ranking.service import (
@@ -40,6 +42,7 @@ from .ranking.service import (
     apply_time_transitions,
     revalidate_opportunities,
 )
+from .schedule import lock_status, next_daily_run
 from .storage import Database
 from .util import to_iso
 
@@ -79,6 +82,41 @@ class ScanOutcome:
 
 def new_run_id() -> str:
     return "run_" + uuid.uuid4().hex[:16]
+
+
+def _attach_auto_research(
+    db: Database,
+    config: AppConfig,
+    now: datetime,
+    source_status: dict[str, Any],
+    warning_count: int,
+) -> int:
+    """Attach opt-in OSS research status to a successful scan."""
+    if not config.analysis.auto_research.enabled:
+        return warning_count
+    try:
+        result = run_auto_research(db, config, now)
+    except Exception as exc:  # research must never hide a successful analysis
+        result = AutoResearchOutcome(
+            triggered=True,
+            reason="search_failed",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    errors = [result.error] if result.error else []
+    source_status["auto_research"] = {
+        "ok": not errors,
+        "triggered": result.triggered,
+        "reason": result.reason,
+        "source_opportunity_id": result.source_opportunity_id,
+        "query": result.query,
+        "opportunity_id": result.opportunity_id,
+        "daily_count": result.daily_count,
+        "warnings": [],
+        "errors": errors,
+    }
+    if errors:
+        warning_count += 1
+    return warning_count
 
 
 def database_path(config: AppConfig) -> Path:
@@ -130,12 +168,15 @@ def collect_sources(
                 db.set_checkpoint(source_type, chunk.cursor_key, chunk.cursor, now)
             warnings.extend(chunk.warnings)
         errors = list(batch.errors)
-        outcome.source_status[source_type] = {
+        status: dict[str, Any] = {
             "ok": not errors,
             "observations": observations_changed,
             "warnings": warnings,
             "errors": errors,
         }
+        if source_type == "local":
+            status["duplicate_groups"] = len(db.duplicate_observation_groups(source_type="local"))
+        outcome.source_status[source_type] = status
         outcome.observation_count += observations_changed
         outcome.warning_count += len(warnings) + len(errors)
     return outcome
@@ -275,6 +316,7 @@ def scan_mock(
             analyzer_status="failed",
             error=str(exc),
         )
+    warning_count = _attach_auto_research(db, config, now, collection.source_status, collection.warning_count)
     run = record_run(
         db,
         config,
@@ -283,7 +325,7 @@ def scan_mock(
         source_status=collection.source_status,
         observation_count=collection.observation_count,
         analyzer_status="success",
-        warning_count=collection.warning_count,
+        warning_count=warning_count,
     )
     return ScanOutcome(
         run=run,
@@ -349,6 +391,7 @@ def scan_external(
             analyzer_status="failed",
             error=str(exc),
         )
+    warning_count = _attach_auto_research(db, config, now, collection.source_status, collection.warning_count)
     run = record_run(
         db,
         config,
@@ -357,7 +400,7 @@ def scan_external(
         source_status=collection.source_status,
         observation_count=collection.observation_count,
         analyzer_status="success",
-        warning_count=collection.warning_count,
+        warning_count=warning_count,
     )
     return ScanOutcome(
         run=run,
@@ -403,6 +446,7 @@ def purge_data(
             "scan_runs",
             "exports",
             "checkpoints",
+            "hub_outbox",
         ]
         counts = {table: db.count(table) for table in tables}
         if not dry_run:
@@ -446,6 +490,17 @@ def doctor_info(config: AppConfig, config_path: Path, db: Database) -> dict[str,
     if parsed.port:
         base_host = f"{base_host}:{parsed.port}"
     latest = db.latest_scan_run()
+    latest_success = db.latest_successful_scan_run()
+    latest_partial = bool(
+        latest is not None
+        and (
+            latest.analyzer_status != "success"
+            or any(not status.get("ok", False) for status in latest.source_status.values())
+        )
+    )
+    auto = config.analysis.auto_research
+    hub = config.integrations.agent_hub
+    duplicate_groups = db.duplicate_observation_groups()
     return {
         "config_path": str(config_path),
         "config_exists": config_path.exists(),
@@ -459,7 +514,60 @@ def doctor_info(config: AppConfig, config_path: Path, db: Database) -> dict[str,
         "opportunities": db.count("opportunities"),
         "scan_runs": db.count("scan_runs"),
         "exports": db.count("exports"),
+        "hub_outbox": db.count("hub_outbox"),
         "latest_scan_status": latest.analyzer_status if latest else None,
+        "latest_scan_partial": latest_partial,
+        "latest_scan": (
+            {
+                "id": latest.id,
+                "ended_at": to_iso(latest.ended_at),
+                "warning_count": latest.warning_count,
+            }
+            if latest
+            else None
+        ),
+        "latest_successful_scan": (
+            {
+                "id": latest_success.id,
+                "ended_at": to_iso(latest_success.ended_at),
+                "warning_count": latest_success.warning_count,
+            }
+            if latest_success
+            else None
+        ),
+        "unreviewed_opportunities": len(db.list_opportunities(status=Status.new.value)),
+        "schedule": {
+            "daily_at": config.general.schedule_daily_at,
+            "timezone": config.general.timezone,
+            "next_run": to_iso(
+                next_daily_run(
+                    config.general.schedule_daily_at,
+                    config.general.timezone,
+                    latest.ended_at if latest else datetime.now().astimezone(),
+                )
+            )
+            if config.general.schedule_daily_at
+            else None,
+            "lock": lock_status(data_dir / "agent-radar.lock"),
+        },
+        "auto_research": {
+            "enabled": auto.enabled,
+            "categories": auto.categories,
+            "per_scan_limit": auto.per_scan_limit,
+            "daily_limit": auto.daily_limit,
+            "cache_days": auto.cache_days,
+            "today_count": research_today_count(db, config, datetime.now().astimezone()),
+        },
+        "agent_hub": {
+            "enabled": hub.enabled,
+            "outbox_dir": str(resolve_outbox_dir(config)),
+            "contract_version": hub.contract_version,
+            "max_items": hub.max_items,
+            "include_review_candidates": hub.include_review_candidates,
+            "include_execution_requests": hub.include_execution_requests,
+            "pending_count": len(db.list_hub_outbox()),
+        },
+        "duplicate_observation_groups": len(duplicate_groups),
         "local_collector": {
             "enabled": config.collectors.local.enabled,
             "roots": len(config.collectors.local.roots),
