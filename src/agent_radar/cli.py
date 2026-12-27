@@ -23,6 +23,7 @@ from .config import (
     load_config,
     resolve_data_dir,
 )
+from .integrations.agent_hub import AgentHubContractError, run_agent_hub_outbox
 from .models import Decision, Status
 from .oss import OSSDiscoveryError, run_oss_search
 from .output.digest import EMPTY_MESSAGE
@@ -71,6 +72,18 @@ class Runtime:
     db: Database
 
 
+def _configure_output() -> None:
+    """Avoid crashing when external data contains characters the console cannot encode."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            continue
+
+
 def _fail(message: str, code: int = 1) -> None:
     typer.echo(f"error: {message}", err=True)
     raise typer.Exit(code)
@@ -93,6 +106,7 @@ def main(
         help="Override the data directory for this command.",
     ),
 ) -> None:
+    _configure_output()
     ctx.obj = CliOptions(config=config, data_dir=data_dir)
 
 
@@ -276,6 +290,86 @@ def doctor(
         f"retention_days={privacy['retention_days']} "
         f"max_external_chars={privacy['max_external_chars']}"
     )
+    schedule = info["schedule"]
+    typer.echo(
+        f"schedule: daily_at={schedule['daily_at']} timezone={schedule['timezone']} "
+        f"next_run={schedule['next_run']} lock_held={schedule['lock']['held']}"
+    )
+    auto = info["auto_research"]
+    typer.echo(
+        f"auto research: enabled={auto['enabled']} categories={auto['categories']} "
+        f"per_scan_limit={auto['per_scan_limit']} daily_limit={auto['daily_limit']} "
+        f"cache_days={auto['cache_days']} today={auto['today_count']}"
+    )
+    hub = info["agent_hub"]
+    typer.echo(
+        f"agent hub: enabled={hub['enabled']} outbox_dir={hub['outbox_dir']} "
+        f"contract_version={hub['contract_version']} pending={hub['pending_count']}"
+    )
+    typer.echo(
+        f"health: latest_partial={info['latest_scan_partial']} "
+        f"duplicate_observation_groups={info['duplicate_observation_groups']} "
+        f"hub_outbox={info['hub_outbox']}"
+    )
+    latest = info["latest_successful_scan"]
+    typer.echo(
+        f"review: unreviewed={info['unreviewed_opportunities']} "
+        f"latest_success={latest['ended_at'] if latest else None}"
+    )
+
+
+@app.command()
+def health(
+    ctx: typer.Context,
+    json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
+) -> None:
+    """Report operational health and the next scheduled run."""
+    with _open_runtime(ctx) as runtime:
+        info = doctor_info(runtime.config, runtime.config_path, runtime.db)
+    degraded = not info["data_dir_writable"] or bool(info["latest_scan_partial"])
+    payload = {
+        "status": "degraded" if degraded else "ok",
+        "config_path": info["config_path"],
+        "data_dir": info["data_dir"],
+        "data_dir_writable": info["data_dir_writable"],
+        "latest_scan_status": info["latest_scan_status"],
+        "latest_scan_partial": info["latest_scan_partial"],
+        "latest_scan": info["latest_scan"],
+        "latest_successful_scan": info["latest_successful_scan"],
+        "unreviewed_opportunities": info["unreviewed_opportunities"],
+        "schedule": info["schedule"],
+        "auto_research": info["auto_research"],
+        "agent_hub": info["agent_hub"],
+        "duplicate_observation_groups": info["duplicate_observation_groups"],
+    }
+    if json_output:
+        typer.echo(dump_json(payload))
+    else:
+        typer.echo(
+            f"health: {payload['status']} latest_scan={payload['latest_scan_status']} "
+            f"partial={payload['latest_scan_partial']} "
+            f"data_dir_writable={payload['data_dir_writable']}"
+        )
+        latest_success = payload["latest_successful_scan"]
+        typer.echo(
+            f"review: unreviewed={payload['unreviewed_opportunities']} "
+            f"latest_success={latest_success['ended_at'] if latest_success else None}"
+        )
+        schedule = payload["schedule"]
+        typer.echo(
+            f"next_run: {schedule['next_run']} timezone={schedule['timezone']} "
+            f"lock_held={schedule['lock']['held']}"
+        )
+        typer.echo(
+            f"auto_research: enabled={payload['auto_research']['enabled']} "
+            f"today={payload['auto_research']['today_count']}"
+        )
+        typer.echo(
+            f"agent_hub: enabled={payload['agent_hub']['enabled']} "
+            f"pending={payload['agent_hub']['pending_count']}"
+        )
+    if degraded:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -777,6 +871,38 @@ def oss_search_command(
         _print_stats(outcome.stats)
         if outcome.opportunity_id:
             typer.echo(f"opportunity: {outcome.opportunity_id}")
+
+
+@app.command("agent-hub")
+def agent_hub_command(
+    ctx: typer.Context,
+    json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
+) -> None:
+    """Write review candidates and approved execution requests to the local agent-hub outbox."""
+    with _open_runtime(ctx) as runtime:
+        try:
+            outcome = run_agent_hub_outbox(runtime.db, runtime.config, utcnow())
+        except AgentHubContractError as exc:
+            _fail(str(exc))
+    payload = {
+        "outbox_dir": str(outcome.outbox_dir),
+        "written": len(outcome.items_written),
+        "existing": len(outcome.items_existing),
+        "skipped": outcome.items_skipped,
+        "items_written": outcome.items_written,
+        "items_existing": outcome.items_existing,
+    }
+    if json_output:
+        typer.echo(dump_json(payload))
+        return
+    typer.echo(
+        f"agent-hub outbox: {outcome.outbox_dir} "
+        f"written={payload['written']} existing={payload['existing']} skipped={payload['skipped']}"
+    )
+    for item_id in outcome.items_written:
+        typer.echo(f"  written: {item_id}")
+    for item_id in outcome.items_existing:
+        typer.echo(f"  existing: {item_id}")
 
 
 if __name__ == "__main__":

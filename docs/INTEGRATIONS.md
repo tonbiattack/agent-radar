@@ -52,6 +52,8 @@ uv run agent-radar scan --external --scheduled --yes --json
 - 同時実行はデータディレクトリの `agent-radar.lock` で抑止します。ロック中に開始した実行は終了コード 3 で終わります。
 - ロックファイルが `general.lock_ttl_seconds`（既定 43200 秒）より古い場合は、前回の異常終了とみなして置き換えます。TTL は実行時間より十分長く設定してください。
 - 終了コードは、成功 0、分析失敗 1、一部収集元の失敗 2（`--scheduled`）、ロック競合 3 です。部分失敗でも成功した収集元のデータとカーソルは保存されるため、次回は増分から再開できます。
+- `general.schedule_daily_at` に `HH:MM` を設定すると、`doctor` / `health` がそのタイムゾーンでの次回予定時刻を表示します。実際の起動は OS のスケジューラが行います。
+- `health` はデータディレクトリに書き込めない場合、または直近のスキャンが部分失敗した場合に終了コード 1 を返します。`--json` で機械可読な結果を出せます。失敗時もローカルの履歴だけを使い、追加の外部通知は送りません。
 - 通知サービスへの送信は実装していません。失敗時に外部へ通知したい場合は、OS のタスクスケジューラ側で終了コードを監視してください。
 
 Windows のタスクスケジューラ登録例（パスと Python 環境は環境に合わせて変更）:
@@ -84,6 +86,16 @@ uv run agent-radar oss-search --opportunity <opportunity-id> --json
 - 検索 API のレート制限や一時的な 5xx は、設定した上限内で待機・再試行します。候補の `verification_errors` はレポートに残します。
 - 検索結果の README 抜粋や Issue タイトルも、保存前に agent-radar の秘匿化を通します。
 
+## 自動 OSS 調査（オプトイン）
+
+`[analysis.auto_research] enabled = true` の場合に限り、成功したスキャンの後に 1 回だけ OSS 調査を実行します。既定では無効です。
+
+- 調査対象は、新規状態・有効な根拠・許可されたカテゴリの提案から選びます。OSS 調査そのものの結果を次の調査元にはしません。
+- 公開検索へ送るのは、カテゴリに応じた一般語と許可リストの一般語（例: `python`, `自動化`, `手作業`）だけです。タイトルに URL・パス・メールアドレスなどが含まれる場合は検索しません。提案本文やファイル内容は送りません。
+- 1 スキャンあたり `per_scan_limit`、1 日あたり `daily_limit`、同一クエリと同一調査元は `cache_days` の間キャッシュします。上限に達した場合は調査せず、理由を実行結果に残します。
+- 調査結果は通常の提案として保存され、元の提案との関連を rationale に記録します。Issue/PR の作成、投稿、コマンド実行は行いません。
+- 失敗しても元のスキャンの収集・分析結果は保持し、失敗理由を `source_status.auto_research` に記録します。
+
 ## Notion・Google Drive・ai-context-sync の取り込み
 
 公式 API 連携は実装していません。既存のローカル export / 同期先のフォルダを、ローカルファイル取り込みの許可リストへ追加する方式です。
@@ -101,6 +113,8 @@ extensions = [".md", ".markdown", ".jsonl"]
 
 - 読み取れる形式は UTF-8 の Markdown（`.md`, `.markdown`）と JSONL です。Notion の Markdown export のうち `.md` ページはそのまま取り込めます。Notion のデータベース CSV は未対応です。ai-context-sync の Markdown はそのまま取り込めます。Google Drive は `.md` / `.jsonl` へ export したフォルダを指定してください。バイナリ docx などは読みません。
 - `sensitivity = "sensitive"` の root は `privacy.allow_sensitive_sources = true` にしない限り丸ごとスキップされます。
+- ai-context-sync の root では、Markdown の front matter（`title`, `source`, `doc_id`, `format`, `drive_modified`, `occurred_at` など）を observation のメタデータへ取り込み、`source_uri` に元の Markdown とアンカーを残します。ファイル形式が `markdown` 以外、または同期状態を表す `state.json`、`logs/`、生成された `digest` / `handoff` は読みません。`skip_generated_files = true` で agent-radar が生成したファイルも除外します。
+- 同じチャット内容が ChatGPT / Muse / DSH など複数の会話フォルダに存在する場合は、重複 observation として `doctor` / `health` に件数を表示します。削除・改変されたファイルは内容ハッシュで検出し、次回の取り込みで古い observation を無効化します。
 - 明示した root の外、シンボリックリンク、秘密情報らしいファイル名は読みません。内容は内容ハッシュで差分検出し、再実行しても同じ observation を重複登録しません。ファイルが変わった場合は古い observation を無効化して置き換えます。
 - 根拠は `source_id`、`source_uri`、`metadata.root`、`metadata.path`、行番号・セクション、`locator` から元ファイルへ辿れます。
 - Notion/Google Drive の OAuth、公式 API のスキーマ、ネットワーク同期は未検証のため実装していません。必要になった時点で API の可用性と認可要件を確認してから追加します。
@@ -119,6 +133,22 @@ uv run agent-radar deliveries --channel handoff
 - 通知サービスへの送信は実装していません。追加する場合も、送信先と内容の明示承認、機微情報の除外、idempotency、失敗時の再送、配信履歴の記録を必須にします。
 - agent-radar は提案を保存・表示するだけで、提案に含まれるコマンドやタスクを自動実行しません。
 
+## agent-hub 連携
+
+`[integrations.agent_hub] enabled = true` の場合、`agent-hub` コマンドがレビュー可能な JSON をローカル outbox に書き出します。agent-hub の公開 README には受信用の HTTP API が記載されていないため、現時点では共有ファイル渡しを正式な境界にしています。Slack やエージェントへの送信は agent-hub 側の承認フローで行います。
+
+```powershell
+uv run agent-radar agent-hub
+uv run agent-radar agent-hub --json
+```
+
+- `review_candidate`: 新規提案をレビュー候補として出す。`owner_approved_in_radar = false`、`requires_agent_hub_approval = true`、`execution_request = null`。
+- `execution_request`: accepted の提案だけを出す。agent-radar 側で accepted のフィードバック記録があることを必須にし、`owner_approved_in_radar = true`、`requires_agent_hub_approval = true` としても、agent-hub 側の承認を省略しません。
+- 各項目には `contract = "agent_radar.agent_hub.v1"`、`contract_version`、`item_id`、`idempotency_key`、`content_hash`、根拠 observation が入ります。未対応の契約バージョン、根拠が無効な提案、承認を偽装した項目は拒否されます。
+- outbox は `{item_id}.json` で原子的に書き込み、同じ内容の項目は再書き込みしません。`max_items` で件数を制限し、`include_review_candidates` / `include_execution_requests` で種類を絞れます。
+- agent-hub の承認・実行・監査ログ・Slack 送信は agent-radar の責務外です。agent-radar はタスクを実行せず、Slack へ直接送信しません。
+- agent-hub 側へ必要な対応（将来の受信機能を作る場合）: outbox の JSON を取り込み、`idempotency_key` で重複排除し、`review_candidate` と `execution_request` を区別し、`requires_agent_hub_approval = true` の項目は必ず Hub のオーナー承認を通し、Radar の accepted を Hub の実行承認として扱わない。未対応バージョンは拒否し、取り込み結果を監査ログに残す。
+
 ## 実装状況
 
 | 連携 | 状態 |
@@ -126,9 +156,13 @@ uv run agent-radar deliveries --channel handoff
 | ローカル Markdown / JSONL | 実装済み |
 | 公開 GitHub の読み取り収集 | 実装済み |
 | 公開 GitHub リポジトリ検索（OSS discovery） | 実装済み |
+| 自動 OSS 調査（オプトイン） | 実装済み（モック検索で検証、実 API の継続運用は未検証） |
 | DSH headless 外部アナライザー | 実装済み（モック CLI で検証、実モデル E2E は未検証） |
-| 定期実行の排他ロック | 実装済み |
+| 定期実行の排他ロック・ヘルスチェック | 実装済み（OS タスクスケジューラへの実登録は未実施） |
+| ai-context-sync 形式の取り込み | 実装済み（fixture で検証、実データの人手評価は未実施） |
 | Notion export / Google Drive export / ai-context-sync フォルダ | ローカル root として取り込み可能 |
+| agent-hub ローカル outbox 契約 | 実装済み（契約テストあり、実 agent-hub との結合は未実施） |
 | Notion API / Google Drive API | 未実装・未検証 |
 | Dots / Muse | 未確認・未実装 |
 | 通知サービスへの外部送信 | 未実装 |
+| Slack への直接送信 / エージェント API 呼び出し | 未実装（agent-hub 側の責務） |

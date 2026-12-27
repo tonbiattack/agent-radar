@@ -14,7 +14,7 @@ import httpx
 
 from .analysis.validation import ValidatedProposal
 from .config import AppConfig
-from .models import Category, Evidence, Observation, ProposedOpportunity
+from .models import Category, Evidence, Observation, Opportunity, ProposedOpportunity
 from .privacy import redact_data, redact_text
 from .ranking.dedupe import find_similar, make_fingerprint
 from .ranking.service import ApplyStats, apply_proposals
@@ -422,6 +422,7 @@ def _proposal(
     now: datetime,
     problem: str | None,
     config: AppConfig,
+    source: Opportunity | None = None,
 ) -> ProposedOpportunity:
     report, _counts = redact_text(_report(query, candidates), config.privacy)
     title, _counts = redact_text(truncate_text(f"OSS候補の比較: {query}", 300), config.privacy)
@@ -429,13 +430,17 @@ def _proposal(
         truncate_text(problem if problem else f"{query} に活用できる公開OSSを比較する", 4000),
         config.privacy,
     )
+    relation = ""
+    if source is not None:
+        source_title, _counts = redact_text(source.title, config.privacy)
+        relation = f"関連する既存機会: {source.id} ({truncate_text(source_title, 120)})。\n"
     return ProposedOpportunity(
         category=Category.oss_discovery,
         title=title,
         problem=problem_text,
         proposal=truncate_text(report, 4000),
         rationale=(
-            "GitHub Search API で実在URLを確認し、ライセンス・最終更新・アーカイブ・"
+            relation + "GitHub Search API で実在URLを確認し、ライセンス・最終更新・アーカイブ・"
             "README・open issueを読み取り専用で比較した。星数だけで判断しない。"
         ),
         next_action=(
@@ -466,6 +471,7 @@ def run_oss_search(
 ) -> OSSSearchOutcome:
     """Search OSS candidates and optionally create/update an opportunity."""
     problem: str | None = None
+    source: Opportunity | None = None
     if source_opportunity_id is not None:
         source = db.get_opportunity(source_opportunity_id)
         if source is None:
@@ -494,7 +500,7 @@ def run_oss_search(
                 content_hash=observation.content_hash,
             )
         )
-    proposal = _proposal(safe_query, candidates, evidence, now, problem, config)
+    proposal = _proposal(safe_query, candidates, evidence, now, problem, config, source)
     validated = ValidatedProposal(proposal=proposal, evidence=evidence)
     stats = apply_proposals(db, config, [validated], now)
     if stats.below_threshold:

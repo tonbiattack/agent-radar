@@ -17,7 +17,11 @@ AI を作り直すのではなく、既存の AI エージェントに「何を�
 - **DSH 外部アナライザー**: DSH の headless モードを読み取り専用・承認なしの権限で呼び出し、構造化 JSON を受け取ります。
 - **定期実行と二重起動防止**: `scan --scheduled` とローカルロックで cron / タスクスケジューラから安全に実行できます。
 - **OSS 調査**: 公開 GitHub リポジトリを読み取り専用で検索し、比較付きの提案を作成します。Issue/PR は自動作成しません。
+- **オプトインの自動 OSS 調査**: 有効にした場合だけ、成功したスキャンの後に一般化した検索語で公開リポジトリを調べ、上限・キャッシュ・秘匿化を適用します。
 - **ローカル export の取り込み**: Notion / Google Drive の export や ai-context-sync のフォルダを、許可した root として取り込めます。
+- **ai-context-sync 形式**: front matter とチャット種別を保持し、生成された digest/handoff・同期ログ・`state.json` を除外して安全に再取り込みできます。
+- **運用ヘルスチェック**: `doctor` / `health` で最終成功スキャン、部分失敗、未レビュー件数、次回予定時刻を確認できます。
+- **agent-hub 連携**: 承認境界を保ったローカル outbox 兼バージョン付き JSON 契約。Slack やエージェント API へは直接送信しません。
 
 ## 必要環境
 
@@ -83,10 +87,21 @@ lookback_days = 30
 min_score = 60.0
 max_daily = 3
 
+[analysis.auto_research]
+enabled = false
+per_scan_limit = 1
+daily_limit = 3
+cache_days = 7
+
 [analysis.external]
 enabled = true
 adapter = "dsh"
 command = ["dsh"]
+
+[integrations.agent_hub]
+enabled = false
+contract_version = "1"
+# outbox_dir = "outbox/agent-hub"
 ```
 
 - ローカルの `roots` は許可リストです。指定したディレクトリ配下だけを読みます。
@@ -128,7 +143,8 @@ DSH の確認済み CLI 仕様、制限、スケジュール例は [docs/INTEGRA
 | コマンド | 説明 |
 | --- | --- |
 | `init` | 設定ファイルとデータベースを作成 |
-| `doctor` | 設定・ストレージ・コレクターの前提を確認 |
+| `doctor` | 設定・ストレージ・コレクター・運用状態を確認 |
+| `health` | 最終成功スキャン、部分失敗、未レビュー件数、次回予定を JSON で確認 |
 | `collect` | 観測だけを収集 |
 | `analyze` | 分析入力の準備、結果の取り込み、mock 実行 |
 | `scan` | 収集・分析・提案保存をまとめて実行（`--scheduled` で非対話定期実行） |
@@ -138,6 +154,7 @@ DSH の確認済み CLI 仕様、制限、スケジュール例は [docs/INTEGRA
 | `handoff` | 採用済み提案のローカル引き継ぎ文書を生成 |
 | `deliveries` | handoff / digest の配信履歴を表示 |
 | `oss-search` | 公開 GitHub リポジトリを検索して OSS 提案を作成 |
+| `agent-hub` | レビュー候補と承認済み実行依頼をローカル outbox に書き出す |
 | `purge` | 保持期限超過データの削除、または全データ削除 |
 
 ## プライバシーと制限
@@ -146,8 +163,10 @@ DSH の確認済み CLI 仕様、制限、スケジュール例は [docs/INTEGRA
 - メールアドレス、電話番号、代表的なトークン/秘密情報パターンは保存前にマスクします。ただし正規表現によるマスクは完全な保証ではありません。機密情報を含むファイルを root に置かないでください。
 - 収集元のファイルや GitHub のデータを変更・投稿しません。提案の外部送信・自動投稿・提案内コマンドの実行も行いません。
 - Notion / Google Drive / ai-context-sync はローカル export を root に追加して取り込みます。公式 API、Dots/Muse、通知サービスの連携は未実装または未確認です。詳細は [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) を参照してください。
+- 自動 OSS 調査は既定で無効です。有効にした場合も、提案本文やファイルパスではなく、許可された一般語だけを検索クエリとして公開 GitHub API に送ります。日次上限・件数上限・キャッシュ・秘匿化を適用し、Issue/PR の作成や投稿は行いません。
+- agent-hub 連携はローカル outbox への書き出しだけを行います。Slack やエージェントへの直接 API 呼び出し、提案内容の自動実行、承認の自動化は行いません。
 - mock 分析は LLM ではなく、キーワードに基づく決定的な生成です。提案の品質は実データで評価してください。
-- `purge --all` は観測・提案・フィードバック・実行履歴・カーソルを削除します。実行前に `--dry-run` で件数を確認できます。
+- `purge --all` は観測・提案・フィードバック・実行履歴・カーソル・agent-hub outbox の記録を削除します。実行前に `--dry-run` で件数を確認できます。
 
 ## 開発
 
@@ -158,7 +177,7 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-仕様は [docs/SPEC.md](docs/SPEC.md)、外部連携は [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)、実装タスクは [Issues](https://github.com/tonbiattack/agent-radar/issues) を参照してください。
+仕様は [docs/SPEC.md](docs/SPEC.md)、外部連携は [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)、検証結果と未確認事項は [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)、実装タスクは [Issues](https://github.com/tonbiattack/agent-radar/issues) を参照してください。
 
 ## ライセンス
 

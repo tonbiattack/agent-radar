@@ -111,7 +111,22 @@ MIGRATIONS: list[tuple[int, str]] = [
             value TEXT NOT NULL
         );
         """,
-    )
+    ),
+    (
+        2,
+        """
+        CREATE TABLE IF NOT EXISTS hub_outbox (
+            item_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            opportunity_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            contract_version TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            path TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hub_outbox_opportunity ON hub_outbox(opportunity_id);
+        """,
+    ),
 ]
 
 
@@ -158,6 +173,7 @@ class Database:
             "scan_runs",
             "exports",
             "checkpoints",
+            "hub_outbox",
         }:
             raise ValueError(f"unknown table: {table}")
         row = self.conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()
@@ -542,6 +558,27 @@ class Database:
             prompt_version=row["prompt_version"],
         )
 
+    def latest_successful_scan_run(self) -> ScanRun | None:
+        rows = self.conn.execute("SELECT * FROM scan_runs ORDER BY ended_at DESC, id DESC").fetchall()
+        for row in rows:
+            source_status = json.loads(row["source_status"] or "{}")
+            if row["analyzer_status"] != "success":
+                continue
+            if any(not status.get("ok", False) for status in source_status.values()):
+                continue
+            return ScanRun(
+                id=row["id"],
+                started_at=parse_iso(row["started_at"]) or datetime.now().astimezone(),
+                ended_at=parse_iso(row["ended_at"]) or datetime.now().astimezone(),
+                source_status=source_status,
+                observation_count=row["observation_count"],
+                analyzer_status=row["analyzer_status"],
+                warning_count=row["warning_count"],
+                config_version=row["config_version"],
+                prompt_version=row["prompt_version"],
+            )
+        return None
+
     def add_export(self, export: Export) -> int:
         with self.conn:
             cursor = self.conn.execute(
@@ -617,12 +654,87 @@ class Database:
         with self.conn:
             self.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
 
+    def duplicate_observation_groups(self, source_type: str | None = None) -> list[list[Observation]]:
+        """Return active observation groups sharing redacted content across sources."""
+        clauses = ["active = 1"]
+        params: list[Any] = []
+        if source_type is not None:
+            clauses.append("source_type = ?")
+            params.append(source_type)
+        where = " AND ".join(clauses)
+        rows = self.conn.execute(
+            f"""
+            SELECT content_hash FROM observations
+            WHERE {where}
+            GROUP BY content_hash
+            HAVING COUNT(*) > 1
+            ORDER BY COUNT(*) DESC, content_hash
+            """,
+            params,
+        ).fetchall()
+        groups: list[list[Observation]] = []
+        for row in rows:
+            query_params: list[Any] = [row["content_hash"]]
+            group_clause = "content_hash = ? AND active = 1"
+            if source_type is not None:
+                group_clause += " AND source_type = ?"
+                query_params.append(source_type)
+            items = self.conn.execute(
+                f"SELECT * FROM observations WHERE {group_clause} ORDER BY source_id",
+                query_params,
+            ).fetchall()
+            observations = [self._row_to_observation(item) for item in items]
+            if len({item.source_id for item in observations}) > 1:
+                groups.append(observations)
+        return groups
+
+    # ---- agent-hub outbox ---------------------------------------------
+    def get_hub_outbox(self, item_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM hub_outbox WHERE item_id = ?", (item_id,)).fetchone()
+        if row is None:
+            return None
+        return {key: row[key] for key in row.keys()}
+
+    def list_hub_outbox(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute("SELECT * FROM hub_outbox ORDER BY item_id").fetchall()
+        return [{key: row[key] for key in row.keys()} for row in rows]
+
+    def add_hub_outbox(
+        self,
+        *,
+        item_id: str,
+        created_at: datetime,
+        opportunity_id: str,
+        kind: str,
+        contract_version: str,
+        content_hash: str,
+        path: str,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO hub_outbox(
+                    item_id, created_at, opportunity_id, kind, contract_version, content_hash, path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item_id,
+                    to_iso(created_at),
+                    opportunity_id,
+                    kind,
+                    contract_version,
+                    content_hash,
+                    path,
+                ),
+            )
+
     def clear_all_data(self) -> None:
         with self.conn:
             for table in (
                 "opportunity_evidence",
                 "feedback",
                 "exports",
+                "hub_outbox",
                 "opportunities",
                 "observations",
                 "scan_runs",

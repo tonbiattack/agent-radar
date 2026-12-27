@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .models import Category
 from .util import canonical_json, sha256_text
 
 
@@ -58,6 +59,7 @@ class LocalCollectorConfig(BaseModel):
     exclude_globs: list[str] = Field(default_factory=list)
     max_file_bytes: int = Field(default=1_000_000, ge=1)
     max_observation_chars: int = Field(default=4000, ge=100)
+    skip_generated_files: bool = True
 
     @field_validator("roots", mode="before")
     @classmethod
@@ -143,6 +145,54 @@ class OSSDiscoveryConfig(BaseModel):
         return value.rstrip("/")
 
 
+class AutoResearchConfig(BaseModel):
+    """Automatic, opt-in OSS discovery triggered after a successful analysis."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    categories: list[str] = Field(
+        default_factory=lambda: [
+            Category.repeated_friction.value,
+            Category.automation.value,
+            Category.oss_discovery.value,
+        ]
+    )
+    per_scan_limit: int = Field(default=1, ge=1, le=5)
+    daily_limit: int = Field(default=3, ge=0, le=50)
+    cache_days: int = Field(default=7, ge=0, le=365)
+    max_query_chars: int = Field(default=120, ge=10, le=300)
+
+    @field_validator("categories")
+    @classmethod
+    def _validate_categories(cls, value: list[str]) -> list[str]:
+        valid = {item.value for item in Category}
+        result: list[str] = []
+        for item in value:
+            if item not in valid:
+                raise ValueError(f"unknown analysis.auto_research category: {item!r}")
+            if item not in result:
+                result.append(item)
+        return result
+
+
+class AgentHubIntegrationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    outbox_dir: str | None = None
+    contract_version: str = "1"
+    max_items: int = Field(default=20, ge=1, le=200)
+    include_review_candidates: bool = True
+    include_execution_requests: bool = True
+
+
+class IntegrationsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_hub: AgentHubIntegrationConfig = Field(default_factory=AgentHubIntegrationConfig)
+
+
 class PrivacyConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -190,6 +240,7 @@ class AnalysisConfig(BaseModel):
     prompt_version: str = "exchange-v1"
     weights: ScoreWeights = Field(default_factory=ScoreWeights)
     external: ExternalAnalyzerConfig = Field(default_factory=ExternalAnalyzerConfig)
+    auto_research: AutoResearchConfig = Field(default_factory=AutoResearchConfig)
 
     @model_validator(mode="after")
     def _lookback_within_max(self) -> AnalysisConfig:
@@ -205,6 +256,7 @@ class GeneralConfig(BaseModel):
     data_dir: str | None = None
     log_level: str = "WARNING"
     lock_ttl_seconds: int = Field(default=43200, ge=60, le=604800)
+    schedule_daily_at: str | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -223,6 +275,16 @@ class GeneralConfig(BaseModel):
             raise ValueError(f"invalid log_level: {value!r}")
         return level
 
+    @field_validator("schedule_daily_at")
+    @classmethod
+    def _valid_schedule_time(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
+            raise ValueError("general.schedule_daily_at must use HH:MM (24-hour) format")
+        return value
+
 
 class CollectorsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -239,6 +301,7 @@ class AppConfig(BaseModel):
     collectors: CollectorsConfig = Field(default_factory=CollectorsConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     analysis: AnalysisConfig = Field(default_factory=AnalysisConfig)
+    integrations: IntegrationsConfig = Field(default_factory=IntegrationsConfig)
 
 
 def default_config_path() -> Path:
@@ -276,6 +339,8 @@ def default_config_toml(data_dir: str | None = None) -> str:
 timezone = "UTC"
 log_level = "WARNING"
 lock_ttl_seconds = 43200
+# Daily scheduled scan time in the configured timezone; used by external schedulers.
+# schedule_daily_at = "09:00"
 {data_line}
 
 [collectors.local]
@@ -286,6 +351,7 @@ extensions = [".md", ".markdown", ".jsonl"]
 exclude_globs = []
 max_file_bytes = 1000000
 max_observation_chars = 4000
+skip_generated_files = true
 
 [collectors.github]
 enabled = false
@@ -314,6 +380,24 @@ retry_base_seconds = 1.0
 retry_max_seconds = 30.0
 verify_readme = true
 verify_open_issues = true
+
+[analysis.auto_research]
+# Opt-in public OSS discovery after a successful scan. Sends only a generalized query.
+enabled = false
+categories = ["repeated_friction", "automation", "oss_discovery"]
+per_scan_limit = 1
+daily_limit = 3
+cache_days = 7
+max_query_chars = 120
+
+[integrations.agent_hub]
+# Local-only outbox for agent-hub. No direct Slack/agent API calls.
+enabled = false
+# outbox_dir = "outbox/agent-hub"  # relative paths resolve against this config file
+contract_version = "1"
+max_items = 20
+include_review_candidates = true
+include_execution_requests = true
 
 [privacy]
 allow_sensitive_sources = false
@@ -381,6 +465,10 @@ def load_config(config_path: Path | None = None) -> tuple[AppConfig, Path]:
         config.general.data_dir = _resolve_path(config.general.data_dir, base)
     for root in config.collectors.local.roots:
         root.path = _resolve_path(root.path, base)
+    if config.integrations.agent_hub.outbox_dir:
+        config.integrations.agent_hub.outbox_dir = _resolve_path(
+            config.integrations.agent_hub.outbox_dir, base
+        )
     return config, path
 
 
