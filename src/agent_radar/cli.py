@@ -24,10 +24,12 @@ from .config import (
     resolve_data_dir,
 )
 from .models import Decision, Status
+from .oss import OSSDiscoveryError, run_oss_search
 from .output.digest import EMPTY_MESSAGE
 from .output.handoff import HandoffError, write_handoff
 from .ranking.scoring import confidence_label, effort_label
 from .ranking.service import ApplyStats, apply_feedback, evidence_is_valid
+from .schedule import RunLock, RunLockedError
 from .service import (
     ScanOutcome,
     analyze_import,
@@ -256,8 +258,16 @@ def doctor(
     external = info["external_analyzer"]
     typer.echo(
         "external analyzer: "
-        f"enabled={external['enabled']} command_configured={external['command_configured']} "
+        f"enabled={external['enabled']} adapter={external['adapter']} "
+        f"command_configured={external['command_configured']} "
         f"timeout_seconds={external['timeout_seconds']}"
+    )
+    oss = info["oss"]
+    typer.echo(
+        "oss discovery: "
+        f"api_host={oss['api_host']} token_env={oss['token_env']} "
+        f"token_set={oss['token_set']} limit={oss['limit']} "
+        f"verify_readme={oss['verify_readme']} verify_open_issues={oss['verify_open_issues']}"
     )
     privacy = info["privacy"]
     typer.echo(
@@ -276,17 +286,21 @@ def collect(
     """Collect observations without analyzing them."""
     with _open_runtime(ctx) as runtime:
         now = utcnow()
-        outcome = collect_sources(runtime.db, runtime.config, now)
-        run = record_run(
-            runtime.db,
-            runtime.config,
-            started_at=outcome.started_at,
-            ended_at=outcome.ended_at,
-            source_status=outcome.source_status,
-            observation_count=outcome.observation_count,
-            analyzer_status="skipped",
-            warning_count=outcome.warning_count,
-        )
+        try:
+            with RunLock(runtime.data_dir / "agent-radar.lock", runtime.config.general.lock_ttl_seconds):
+                outcome = collect_sources(runtime.db, runtime.config, now)
+                run = record_run(
+                    runtime.db,
+                    runtime.config,
+                    started_at=outcome.started_at,
+                    ended_at=outcome.ended_at,
+                    source_status=outcome.source_status,
+                    observation_count=outcome.observation_count,
+                    analyzer_status="skipped",
+                    warning_count=outcome.warning_count,
+                )
+        except RunLockedError as exc:
+            _fail(str(exc), 3)
     if json_output:
         typer.echo(
             dump_json(
@@ -383,6 +397,9 @@ def scan(
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Confirm external sending without prompting."),
     json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
+    scheduled: bool = typer.Option(
+        False, "--scheduled", help="Non-interactive mode for cron/Task Scheduler with a run lock."
+    ),
 ) -> None:
     """Collect sources, analyze observations, and save opportunities."""
     if mock and external:
@@ -391,42 +408,54 @@ def scan(
         mock = True
     with _open_runtime(ctx) as runtime:
         now = utcnow()
-        if mock:
-            outcome = scan_mock(runtime.db, runtime.config, now)
-            _print_scan(outcome, json_output)
-            if outcome.analyzer_status != "success":
-                raise typer.Exit(1)
-            return
-        external_config = runtime.config.analysis.external
-        if not external_config.enabled or not external_config.command:
-            _fail("external analysis is not enabled or command is empty")
-        collection = collect_sources(runtime.db, runtime.config, now)
-        analysis_input, state = prepare_analysis(runtime.db, runtime.config, now)
-        preview = format_external_preview(runtime.config, analysis_input)
-        if json_output:
-            typer.echo(preview, err=True)
-        else:
-            typer.echo(preview)
-        confirmed = yes
-        if not confirmed:
-            if not sys.stdin.isatty():
-                confirmed = False
-            else:
-                confirmed = typer.confirm("Send this payload to the external analyzer?", default=False)
-        outcome = scan_external(
-            runtime.db,
-            runtime.config,
-            now,
-            confirmed=confirmed,
-            analysis_input=analysis_input,
-            state=state,
-            collection=collection,
-        )
-        _print_scan(outcome, json_output)
-        if not confirmed:
-            _fail("confirmation required; pass --yes to send external data")
-        if outcome.analyzer_status != "success":
-            raise typer.Exit(1)
+        try:
+            with RunLock(runtime.data_dir / "agent-radar.lock", runtime.config.general.lock_ttl_seconds):
+                if mock:
+                    outcome = scan_mock(runtime.db, runtime.config, now)
+                    _print_scan(outcome, json_output)
+                    if outcome.analyzer_status != "success":
+                        raise typer.Exit(1)
+                    if scheduled and outcome.partial_failure:
+                        raise typer.Exit(2)
+                    return
+                external_config = runtime.config.analysis.external
+                if not external_config.enabled or not external_config.command:
+                    _fail("external analysis is not enabled or command is empty")
+                if scheduled and not yes:
+                    _fail("--scheduled external scan requires --yes")
+                collection = collect_sources(runtime.db, runtime.config, now)
+                analysis_input, state = prepare_analysis(runtime.db, runtime.config, now)
+                preview = format_external_preview(runtime.config, analysis_input)
+                if json_output:
+                    typer.echo(preview, err=True)
+                else:
+                    typer.echo(preview)
+                confirmed = yes
+                if not confirmed and not scheduled:
+                    if not sys.stdin.isatty():
+                        confirmed = False
+                    else:
+                        confirmed = typer.confirm(
+                            "Send this payload to the external analyzer?", default=False
+                        )
+                outcome = scan_external(
+                    runtime.db,
+                    runtime.config,
+                    now,
+                    confirmed=confirmed,
+                    analysis_input=analysis_input,
+                    state=state,
+                    collection=collection,
+                )
+                _print_scan(outcome, json_output)
+                if not confirmed:
+                    _fail("confirmation required; pass --yes to send external data")
+                if outcome.analyzer_status != "success":
+                    raise typer.Exit(1)
+                if scheduled and outcome.partial_failure:
+                    raise typer.Exit(2)
+        except RunLockedError as exc:
+            _fail(str(exc), 3)
 
 
 @app.command()
@@ -605,6 +634,31 @@ def feedback(
 
 
 @app.command()
+def deliveries(
+    ctx: typer.Context,
+    channel: str | None = typer.Option(
+        None, "--channel", help="Only show delivery channels starting with this prefix."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
+) -> None:
+    """List recorded handoff and digest delivery history."""
+    with _open_runtime(ctx) as runtime:
+        exports = runtime.db.list_exports(channel)
+    if json_output:
+        typer.echo(dump_json([item.model_dump(mode="json") for item in exports]))
+        return
+    if not exports:
+        typer.echo("配信履歴はありません")
+        return
+    for item in exports:
+        ids = ",".join(item.opportunity_ids) if item.opportunity_ids else "-"
+        typer.echo(
+            f"{item.id}\t{item.created_at.isoformat()}\t{item.delivery_channel}\t"
+            f"{item.content_hash[:12]}\t{ids}"
+        )
+
+
+@app.command()
 def handoff(
     ctx: typer.Context,
     opportunity_id: str = typer.Argument(..., help="Accepted opportunity id."),
@@ -669,6 +723,60 @@ def purge(
                 f"observations_deleted={result['observations_deleted']} "
                 f"opportunities_invalidated={result['opportunities_invalidated']}"
             )
+
+
+@app.command("oss-search")
+def oss_search_command(
+    ctx: typer.Context,
+    query: str | None = typer.Argument(
+        None, help="Search query. Required unless --opportunity supplies the title."
+    ),
+    opportunity_id: str | None = typer.Option(
+        None, "--opportunity", help="Use this opportunity's title as the search query."
+    ),
+    limit: int | None = typer.Option(None, "--limit", help="Number of repositories (1-10)."),
+    save: bool = typer.Option(
+        True, "--save/--no-save", help="Store observations and create/update an opportunity."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
+) -> None:
+    """Search public GitHub repositories and compare them without creating issues or PRs."""
+    if query is None and opportunity_id is None:
+        _fail("QUERY or --opportunity is required")
+    if limit is not None and not 1 <= limit <= 10:
+        _fail("--limit must be between 1 and 10")
+    with _open_runtime(ctx) as runtime:
+        try:
+            outcome = run_oss_search(
+                runtime.db,
+                runtime.config,
+                query or "",
+                utcnow(),
+                source_opportunity_id=opportunity_id,
+                limit=limit,
+                save=save,
+            )
+        except (OSSDiscoveryError, ValueError) as exc:
+            _fail(str(exc))
+    if json_output:
+        typer.echo(
+            dump_json(
+                {
+                    "query": outcome.query,
+                    "candidates": outcome.candidates,
+                    "report": outcome.report,
+                    "observations": [item.model_dump(mode="json") for item in outcome.observations],
+                    "stats": asdict(outcome.stats),
+                    "opportunity_id": outcome.opportunity_id,
+                }
+            )
+        )
+        return
+    _echo_text(outcome.report)
+    if save and outcome.candidates:
+        _print_stats(outcome.stats)
+        if outcome.opportunity_id:
+            typer.echo(f"opportunity: {outcome.opportunity_id}")
 
 
 if __name__ == "__main__":

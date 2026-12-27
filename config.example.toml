@@ -5,10 +5,12 @@
 # timezone = "UTC"
 # log_level = "WARNING"
 # data_dir = "data"
+# lock_ttl_seconds = 43200
 
 [collectors.local]
 enabled = false
 # Explicit allowlist of local roots. Relative paths resolve against this config file.
+# Notion/Google Drive exports and ai-context-sync folders can be added here.
 # Add "sensitivity = \"sensitive\"" only when you explicitly want sensitive material.
 # roots = [{ path = "notes", sensitivity = "normal" }]
 extensions = [".md", ".markdown", ".jsonl"]
@@ -31,6 +33,18 @@ timeout_seconds = 20.0
 max_retries = 3
 retry_base_seconds = 1.0
 retry_max_seconds = 30.0
+
+[collectors.oss]
+# Read-only public GitHub repository search. No issue/PR creation.
+token_env = "GITHUB_TOKEN"
+api_base_url = "https://api.github.com"
+limit = 5
+timeout_seconds = 20.0
+max_retries = 3
+retry_base_seconds = 1.0
+retry_max_seconds = 30.0
+verify_readme = true
+verify_open_issues = true
 
 [privacy]
 allow_sensitive_sources = false
@@ -61,6 +75,10 @@ effort = 0.10
 
 [analysis.external]
 enabled = false
+# adapter = "command" runs command with analysis JSON on stdin.
+# adapter = "dsh" runs: dsh --profile headless --json --permission-mode read-only --approval-policy never -
+# command = ["dsh"]
+adapter = "command"
 command = []
 timeout_seconds = 120.0
 max_output_bytes = 2000000

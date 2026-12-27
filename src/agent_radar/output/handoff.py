@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from ..models import Export, Opportunity, Status
 from ..ranking.scoring import confidence_label, effort_label
 from ..ranking.service import evidence_is_valid
 from ..storage import Database
 from ..util import sha256_text, to_iso
+
+_HASH_TIMESTAMP = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class HandoffError(Exception):
@@ -63,16 +65,26 @@ def build_handoff(db: Database, opportunity_id: str, now: datetime) -> tuple[str
     if not evidence_is_valid(db, opportunity):
         raise HandoffError("handoff refused: evidence is missing, inactive or changed")
     text = render_handoff(opportunity, now)
-    latest = db.latest_scan_run()
-    db.add_export(
-        Export(
-            run_id=latest.id if latest else None,
-            created_at=now,
-            opportunity_ids=[opportunity_id],
-            delivery_channel="handoff",
-            content_hash=sha256_text(text),
-        )
+    # The generated timestamp changes on every call; hash the stable content so
+    # unchanged handoffs remain idempotent in the delivery history.
+    content_hash = sha256_text(render_handoff(opportunity, _HASH_TIMESTAMP))
+    existing = any(
+        export.delivery_channel == "handoff"
+        and export.opportunity_ids == [opportunity_id]
+        and export.content_hash == content_hash
+        for export in db.list_exports("handoff")
     )
+    if not existing:
+        latest = db.latest_scan_run()
+        db.add_export(
+            Export(
+                run_id=latest.id if latest else None,
+                created_at=now,
+                opportunity_ids=[opportunity_id],
+                delivery_channel="handoff",
+                content_hash=content_hash,
+            )
+        )
     return text, len(text)
 
 

@@ -39,6 +39,7 @@ class LocalCollector(Collector):
         for root_cfg in local.roots:
             root = Path(root_cfg.path)
             root_key = str(root)
+            root_label = f"{root.name or 'root'}-{sha256_text(root_key)[:6]}"
             if root_cfg.sensitivity == "sensitive" and not privacy.allow_sensitive_sources:
                 batch.warnings.append(
                     f"skipped sensitive local root (disabled by privacy.allow_sensitive_sources): {root}"
@@ -91,12 +92,14 @@ class LocalCollector(Collector):
 
                 if rel_path.lower().endswith(".jsonl"):
                     observations, warnings = self._parse_jsonl(
-                        text, rel_path, now, config, root_cfg.sensitivity
+                        text, rel_path, root_label, root_key, now, config, root_cfg.sensitivity
                     )
                 else:
                     observations, warnings = self._parse_markdown(
                         text,
                         rel_path,
+                        root_label,
+                        root_key,
                         now,
                         config,
                         local.max_observation_chars,
@@ -212,6 +215,8 @@ class LocalCollector(Collector):
         self,
         text: str,
         rel_path: str,
+        root_label: str,
+        root_key: str,
         now: datetime,
         config: AppConfig,
         max_chars: int,
@@ -255,15 +260,17 @@ class LocalCollector(Collector):
                 if not piece_text.strip():
                     continue
                 source_suffix = anchor if len(pieces) == 1 else f"{anchor}:part{part_index}"
-                source_id = f"{rel_path}#{source_suffix}"
-                locator = f"local:{rel_path}#L{piece_start}-L{piece_end}"
+                source_id = f"{root_label}/{rel_path}#{source_suffix}"
+                locator = f"local:{root_label}/{rel_path}#L{piece_start}-L{piece_end}"
                 metadata = {
+                    "root": root_key,
                     "path": rel_path,
                     "line_start": piece_start,
                     "line_end": piece_end,
                     "section": section_title,
                     "locator": locator,
                     "format": "markdown",
+                    "source_uri": f"local:{root_label}/{rel_path}",
                 }
                 observation, _counts = self._make_observation(
                     rel_path=rel_path,
@@ -283,6 +290,8 @@ class LocalCollector(Collector):
         self,
         text: str,
         rel_path: str,
+        root_label: str,
+        root_key: str,
         now: datetime,
         config: AppConfig,
         sensitivity: str,
@@ -321,7 +330,7 @@ class LocalCollector(Collector):
                         warnings.append(f"invalid occurred_at at {rel_path}:L{line_number}")
                 else:
                     warnings.append(f"invalid occurred_at at {rel_path}:L{line_number}")
-            source_id = f"{rel_path}#{redacted_record_id}"
+            source_id = f"{root_label}/{rel_path}#{redacted_record_id}"
             if source_id in seen_ids:
                 warnings.append(
                     f"duplicate JSONL source_id {redacted_record_id!r} at {rel_path}:L{line_number}"
@@ -329,10 +338,12 @@ class LocalCollector(Collector):
                 continue
             seen_ids.add(source_id)
             metadata: dict[str, Any] = {
+                "root": root_key,
                 "path": rel_path,
                 "line": line_number,
-                "locator": f"local:{rel_path}#L{line_number}",
+                "locator": f"local:{root_label}/{rel_path}#L{line_number}",
                 "format": "jsonl",
+                "source_uri": f"local:{root_label}/{rel_path}",
             }
             for key in ("source_uri", "tags", "repo", "title", "kind", "labels", "url"):
                 if key in record and record[key] is not None:
