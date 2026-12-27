@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+pytest-of-*/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Local agent-radar data and user configuration
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+config.toml
+.env

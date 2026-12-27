@@ -1,0 +1,67 @@
+# agent-radar example configuration
+# Copy to config.toml (ignored by git) and edit. All sources are disabled by default.
+#
+# [general]
+# timezone = "UTC"
+# log_level = "WARNING"
+# data_dir = "data"
+
+[collectors.local]
+enabled = false
+# Explicit allowlist of local roots. Relative paths resolve against this config file.
+# Add "sensitivity = \"sensitive\"" only when you explicitly want sensitive material.
+# roots = [{ path = "notes", sensitivity = "normal" }]
+extensions = [".md", ".markdown", ".jsonl"]
+exclude_globs = []
+max_file_bytes = 1000000
+max_observation_chars = 4000
+
+[collectors.github]
+enabled = false
+# Explicit allowlist of repositories. Read-only GET requests only.
+# repos = ["owner/repo"]
+token_env = "GITHUB_TOKEN"
+api_base_url = "https://api.github.com"
+since_days = 90
+include_issues = true
+include_prs = true
+per_page = 100
+max_pages = 10
+timeout_seconds = 20.0
+max_retries = 3
+retry_base_seconds = 1.0
+retry_max_seconds = 30.0
+
+[privacy]
+allow_sensitive_sources = false
+redact_emails = true
+redact_phone_numbers = true
+extra_redaction_patterns = []
+retention_days = 90
+max_external_chars = 100000
+
+[analysis]
+lookback_days = 30
+max_lookback_days = 90
+max_observations = 200
+max_input_chars = 100000
+max_candidates = 50
+max_related = 10
+min_score = 60.0
+max_daily = 3
+similarity_threshold = 0.8
+prompt_version = "exchange-v1"
+
+[analysis.weights]
+impact = 0.30
+relevance = 0.25
+confidence = 0.20
+novelty = 0.15
+effort = 0.10
+
+[analysis.external]
+enabled = false
+command = []
+timeout_seconds = 120.0
+max_output_bytes = 2000000
+env_passthrough = []
