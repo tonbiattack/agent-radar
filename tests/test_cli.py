@@ -131,6 +131,53 @@ def test_cli_scan_digest_feedback_handoff_and_purge(tmp_path: Path, monkeypatch)
     assert json.loads(result.output) == []
 
 
+def test_cli_records_and_lists_delivery_history(tmp_path: Path, monkeypatch) -> None:
+    notes = _notes(tmp_path)
+    config_path, _data_dir = _write_config(tmp_path, notes)
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("agent_radar.cli.utcnow", lambda: now)
+    runner = CliRunner()
+    global_options = ["--config", str(config_path)]
+
+    assert runner.invoke(app, [*global_options, "scan", "--mock"]).exit_code == 0
+    opportunity_id = json.loads(runner.invoke(app, [*global_options, "list", "--json"]).output)[0]["id"]
+    digest_path = tmp_path / "digest.json"
+    assert (
+        runner.invoke(
+            app,
+            [*global_options, "digest", "--format", "json", "--out", str(digest_path)],
+        ).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(
+            app,
+            [*global_options, "feedback", opportunity_id, "--decision", "accepted"],
+        ).exit_code
+        == 0
+    )
+    handoff_path = tmp_path / "handoff.md"
+    assert (
+        runner.invoke(
+            app,
+            [*global_options, "handoff", opportunity_id, "--out", str(handoff_path)],
+        ).exit_code
+        == 0
+    )
+
+    result = runner.invoke(app, [*global_options, "deliveries", "--json"])
+    assert result.exit_code == 0, result.output
+    exports = json.loads(result.output)
+    assert len(exports) == 2
+    assert {item["delivery_channel"] for item in exports} == {"handoff", "digest:json"}
+
+    result = runner.invoke(app, [*global_options, "deliveries", "--channel", "handoff", "--json"])
+    assert result.exit_code == 0, result.output
+    filtered = json.loads(result.output)
+    assert len(filtered) == 1
+    assert filtered[0]["opportunity_ids"] == [opportunity_id]
+
+
 def test_cli_rejects_unknown_feedback_decision(tmp_path: Path, monkeypatch) -> None:
     notes = _notes(tmp_path)
     config_path, _data_dir = _write_config(tmp_path, notes)

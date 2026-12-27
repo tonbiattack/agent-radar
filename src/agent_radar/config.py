@@ -122,6 +122,27 @@ class GitHubCollectorConfig(BaseModel):
         return value.rstrip("/")
 
 
+class OSSDiscoveryConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token_env: str = "GITHUB_TOKEN"
+    api_base_url: str = "https://api.github.com"
+    limit: int = Field(default=5, ge=1, le=10)
+    timeout_seconds: float = Field(default=20.0, gt=0, le=300)
+    max_retries: int = Field(default=3, ge=0, le=10)
+    retry_base_seconds: float = Field(default=1.0, ge=0, le=60)
+    retry_max_seconds: float = Field(default=30.0, ge=0, le=300)
+    verify_readme: bool = True
+    verify_open_issues: bool = True
+
+    @field_validator("api_base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        if not (value.startswith("https://") or value.startswith("http://")):
+            raise ValueError("collectors.oss.api_base_url must start with http:// or https://")
+        return value.rstrip("/")
+
+
 class PrivacyConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -147,6 +168,7 @@ class ExternalAnalyzerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
+    adapter: Literal["command", "dsh"] = "command"
     command: list[str] = Field(default_factory=list)
     timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     max_output_bytes: int = Field(default=2_000_000, ge=1000)
@@ -182,6 +204,7 @@ class GeneralConfig(BaseModel):
     timezone: str = "UTC"
     data_dir: str | None = None
     log_level: str = "WARNING"
+    lock_ttl_seconds: int = Field(default=43200, ge=60, le=604800)
 
     @field_validator("timezone")
     @classmethod
@@ -206,6 +229,7 @@ class CollectorsConfig(BaseModel):
 
     local: LocalCollectorConfig = Field(default_factory=LocalCollectorConfig)
     github: GitHubCollectorConfig = Field(default_factory=GitHubCollectorConfig)
+    oss: OSSDiscoveryConfig = Field(default_factory=OSSDiscoveryConfig)
 
 
 class AppConfig(BaseModel):
@@ -251,6 +275,7 @@ def default_config_toml(data_dir: str | None = None) -> str:
 [general]
 timezone = "UTC"
 log_level = "WARNING"
+lock_ttl_seconds = 43200
 {data_line}
 
 [collectors.local]
@@ -277,6 +302,18 @@ timeout_seconds = 20.0
 max_retries = 3
 retry_base_seconds = 1.0
 retry_max_seconds = 30.0
+
+[collectors.oss]
+# Read-only public GitHub repository search. No issue/PR creation.
+token_env = "GITHUB_TOKEN"
+api_base_url = "https://api.github.com"
+limit = 5
+timeout_seconds = 20.0
+max_retries = 3
+retry_base_seconds = 1.0
+retry_max_seconds = 30.0
+verify_readme = true
+verify_open_issues = true
 
 [privacy]
 allow_sensitive_sources = false
@@ -307,7 +344,11 @@ effort = 0.10
 
 [analysis.external]
 enabled = false
-command = []
+# adapter = "command"       # command: JSON over stdin/stdout; dsh: DSH headless NDJSON
+# command = ["my-analyzer"] # command example
+# DSH example (verified with dsh 0.2.2-rc.5):
+# adapter = "dsh"
+# command = ["dsh"]         # Windows may need ["dsh.cmd"] or an absolute path
 timeout_seconds = 120.0
 max_output_bytes = 2000000
 env_passthrough = []

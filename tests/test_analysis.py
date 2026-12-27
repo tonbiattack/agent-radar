@@ -127,7 +127,12 @@ def test_feedback_persists_redacts_reason_and_handoff_requires_acceptance(
     assert "ローカル" in text
     assert "alice@example.com" not in text
     assert length == len(text)
-    assert any(export.delivery_channel == "handoff" for export in db.list_exports())
+    handoff_exports = [export for export in db.list_exports() if export.delivery_channel == "handoff"]
+    assert len(handoff_exports) == 1
+
+    second_text, _ = run_handoff(db, opportunity.id, now + timedelta(days=1))
+    assert "Handoff:" in second_text
+    assert len([export for export in db.list_exports() if export.delivery_channel == "handoff"]) == 1
 
 
 def test_snooze_expires_and_rejected_opportunity_stays_suppressed(

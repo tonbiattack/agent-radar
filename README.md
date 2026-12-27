@@ -14,6 +14,10 @@ AI を作り直すのではなく、既存の AI エージェントに「何を�
 - **重複抑制とフィードバック**: 同一・類似提案を統合し、accepted / rejected / snoozed / resolved を記録します。
 - **決定的な mock 分析**: LLM/API なしで、fixture から一連の流れを再現できます。
 - **読み取り専用の GitHub 連携**: 許可したリポジトリへの GET のみを行い、トークンは環境変数から読みます。
+- **DSH 外部アナライザー**: DSH の headless モードを読み取り専用・承認なしの権限で呼び出し、構造化 JSON を受け取ります。
+- **定期実行と二重起動防止**: `scan --scheduled` とローカルロックで cron / タスクスケジューラから安全に実行できます。
+- **OSS 調査**: 公開 GitHub リポジトリを読み取り専用で検索し、比較付きの提案を作成します。Issue/PR は自動作成しません。
+- **ローカル export の取り込み**: Notion / Google Drive の export や ai-context-sync のフォルダを、許可した root として取り込めます。
 
 ## 必要環境
 
@@ -71,10 +75,18 @@ enabled = true
 repos = ["owner/repo"]
 token_env = "GITHUB_TOKEN"
 
+[collectors.oss]
+api_base_url = "https://api.github.com"
+
 [analysis]
 lookback_days = 30
 min_score = 60.0
 max_daily = 3
+
+[analysis.external]
+enabled = true
+adapter = "dsh"
+command = ["dsh"]
 ```
 
 - ローカルの `roots` は許可リストです。指定したディレクトリ配下だけを読みます。
@@ -102,7 +114,14 @@ uv run agent-radar analyze --import result.json
 
 ### 外部アナライザー
 
-`analysis.external.enabled = true` と `command` を設定すると、標準入力へ JSON を渡して標準出力から JSON を受け取るコマンドを実行できます。送信前にプレビューを表示し、`scan --external` では確認を求めます。非対話環境では `--yes` が必須です。
+`analysis.external.enabled = true` と `command` を設定すると、標準入力へ JSON を渡して標準出力から JSON を受け取るコマンドを実行できます。`adapter = "dsh"` では DSH の headless コマンドを読み取り専用・承認なしの権限で呼び出し、NDJSON の最終イベントから JSON を取り出します。送信前にプレビューを表示し、`scan --external` では確認を求めます。非対話環境では `--yes` が必須です。
+
+```powershell
+uv run agent-radar scan --external
+uv run agent-radar scan --external --scheduled --yes --json
+```
+
+DSH の確認済み CLI 仕様、制限、スケジュール例は [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) を参照してください。
 
 ## コマンド一覧
 
@@ -112,18 +131,21 @@ uv run agent-radar analyze --import result.json
 | `doctor` | 設定・ストレージ・コレクターの前提を確認 |
 | `collect` | 観測だけを収集 |
 | `analyze` | 分析入力の準備、結果の取り込み、mock 実行 |
-| `scan` | 収集・分析・提案保存をまとめて実行 |
+| `scan` | 収集・分析・提案保存をまとめて実行（`--scheduled` で非対話定期実行） |
 | `digest` | 新規提案のダイジェストを生成 |
 | `list` / `show` | 提案の一覧・詳細 |
 | `feedback` | accepted / rejected / snoozed / resolved を記録 |
 | `handoff` | 採用済み提案のローカル引き継ぎ文書を生成 |
+| `deliveries` | handoff / digest の配信履歴を表示 |
+| `oss-search` | 公開 GitHub リポジトリを検索して OSS 提案を作成 |
 | `purge` | 保持期限超過データの削除、または全データ削除 |
 
 ## プライバシーと制限
 
 - 既定ではすべての収集元・外部アナライザー・機微ソースが無効です。使う収集元だけを設定ファイルで明示的に許可します。
 - メールアドレス、電話番号、代表的なトークン/秘密情報パターンは保存前にマスクします。ただし正規表現によるマスクは完全な保証ではありません。機密情報を含むファイルを root に置かないでください。
-- 収集元のファイルや GitHub のデータを変更・投稿しません。提案の外部送信・自動投稿も行いません。
+- 収集元のファイルや GitHub のデータを変更・投稿しません。提案の外部送信・自動投稿・提案内コマンドの実行も行いません。
+- Notion / Google Drive / ai-context-sync はローカル export を root に追加して取り込みます。公式 API、Dots/Muse、通知サービスの連携は未実装または未確認です。詳細は [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) を参照してください。
 - mock 分析は LLM ではなく、キーワードに基づく決定的な生成です。提案の品質は実データで評価してください。
 - `purge --all` は観測・提案・フィードバック・実行履歴・カーソルを削除します。実行前に `--dry-run` で件数を確認できます。
 
@@ -136,7 +158,7 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-仕様は [docs/SPEC.md](docs/SPEC.md)、実装タスクは [Issues](https://github.com/tonbiattack/agent-radar/issues) を参照してください。
+仕様は [docs/SPEC.md](docs/SPEC.md)、外部連携は [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)、実装タスクは [Issues](https://github.com/tonbiattack/agent-radar/issues) を参照してください。
 
 ## ライセンス
 

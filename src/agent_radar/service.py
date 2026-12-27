@@ -70,6 +70,12 @@ class ScanOutcome:
     error: str | None = None
     preview: str | None = None
 
+    @property
+    def partial_failure(self) -> bool:
+        if self.analyzer_status != "success":
+            return True
+        return any(not status.get("ok", False) for status in self.source_status.values())
+
 
 def new_run_id() -> str:
     return "run_" + uuid.uuid4().hex[:16]
@@ -469,8 +475,18 @@ def doctor_info(config: AppConfig, config_path: Path, db: Database) -> dict[str,
         },
         "external_analyzer": {
             "enabled": config.analysis.external.enabled,
+            "adapter": config.analysis.external.adapter,
             "command_configured": bool(config.analysis.external.command),
             "timeout_seconds": config.analysis.external.timeout_seconds,
+            "max_output_bytes": config.analysis.external.max_output_bytes,
+        },
+        "oss": {
+            "api_host": urlsplit(config.collectors.oss.api_base_url).hostname or "",
+            "token_env": config.collectors.oss.token_env,
+            "token_set": bool(os.environ.get(config.collectors.oss.token_env)),
+            "limit": config.collectors.oss.limit,
+            "verify_readme": config.collectors.oss.verify_readme,
+            "verify_open_issues": config.collectors.oss.verify_open_issues,
         },
         "privacy": {
             "allow_sensitive_sources": config.privacy.allow_sensitive_sources,
