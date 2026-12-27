@@ -8,8 +8,10 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from agent_radar import cli
 from agent_radar.cli import app
 from agent_radar.models import Status
+from agent_radar.service import dump_json
 from agent_radar.storage import Database
 
 
@@ -283,3 +285,27 @@ outbox_dir = "{outbox.as_posix()}"
     assert second_payload["written"] == 0
     assert second_payload["existing"] == 1
     assert len(list(outbox.glob("*.json"))) == 1
+
+
+def test_dump_json_escapes_non_ascii_for_narrow_consoles() -> None:
+    dumped = dump_json({"emoji": "🔀", "text": "日本語"})
+    assert dumped.isascii()
+    assert json.loads(dumped) == {"emoji": "🔀", "text": "日本語"}
+
+
+def test_configure_output_replaces_unencodable_characters(monkeypatch) -> None:
+    class FakeStream:
+        errors: str | None = None
+
+        def reconfigure(self, **kwargs: object) -> None:
+            self.errors = str(kwargs["errors"])
+
+    out = FakeStream()
+    err = FakeStream()
+    monkeypatch.setattr(cli.sys, "stdout", out)
+    monkeypatch.setattr(cli.sys, "stderr", err)
+
+    cli._configure_output()
+
+    assert out.errors == "replace"
+    assert err.errors == "replace"

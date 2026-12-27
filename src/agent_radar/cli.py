@@ -72,6 +72,18 @@ class Runtime:
     db: Database
 
 
+def _configure_output() -> None:
+    """Avoid crashing when external data contains characters the console cannot encode."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            continue
+
+
 def _fail(message: str, code: int = 1) -> None:
     typer.echo(f"error: {message}", err=True)
     raise typer.Exit(code)
@@ -94,6 +106,7 @@ def main(
         help="Override the data directory for this command.",
     ),
 ) -> None:
+    _configure_output()
     ctx.obj = CliOptions(config=config, data_dir=data_dir)
 
 

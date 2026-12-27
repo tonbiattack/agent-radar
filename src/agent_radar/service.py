@@ -605,7 +605,8 @@ def doctor_info(config: AppConfig, config_path: Path, db: Database) -> dict[str,
 
 
 def dump_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+    # Keep machine-readable output valid on narrow Windows console code pages.
+    return json.dumps(value, ensure_ascii=True, indent=2, sort_keys=True)
 
 
 __all__ = [
