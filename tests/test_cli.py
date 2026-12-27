@@ -1,0 +1,151 @@
+"""Issue #1 and #8: CLI commands and purge behavior."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from agent_radar.cli import app
+from agent_radar.models import Status
+from agent_radar.storage import Database
+
+
+def _write_config(tmp_path: Path, notes: Path) -> tuple[Path, Path]:
+    data_dir = tmp_path / "data"
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        f"""[general]
+timezone = "UTC"
+data_dir = "{data_dir.as_posix()}"
+
+[collectors.local]
+enabled = true
+roots = [{{ path = "{notes.as_posix()}", sensitivity = "normal" }}]
+
+[collectors.github]
+enabled = false
+""",
+        encoding="utf-8",
+    )
+    return config_path, data_dir
+
+
+def _notes(tmp_path: Path) -> Path:
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "a.md").write_text("# メモ\n毎回の手作業を自動化したい。\n", encoding="utf-8")
+    (notes / "b.md").write_text("# メモ\n手作業の自動化が面倒。\n", encoding="utf-8")
+    return notes
+
+
+def test_cli_scan_digest_feedback_handoff_and_purge(tmp_path: Path, monkeypatch) -> None:
+    notes = _notes(tmp_path)
+    config_path, data_dir = _write_config(tmp_path, notes)
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("agent_radar.cli.utcnow", lambda: now)
+    runner = CliRunner()
+    global_options = ["--config", str(config_path)]
+
+    result = runner.invoke(app, [*global_options, "scan", "--mock"])
+    assert result.exit_code == 0, result.output
+    assert "scan: analyzer=success" in result.output
+    assert "created=1" in result.output
+
+    result = runner.invoke(app, [*global_options, "list", "--json"])
+    assert result.exit_code == 0, result.output
+    items = json.loads(result.output)
+    assert len(items) == 1
+    opportunity_id = items[0]["id"]
+
+    result = runner.invoke(app, [*global_options, "show", opportunity_id, "--json"])
+    assert result.exit_code == 0, result.output
+    detail = json.loads(result.output)
+    assert detail["evidence_valid"] is True
+    assert len(detail["evidence"]) == 2
+
+    digest_path = tmp_path / "digest.json"
+    result = runner.invoke(
+        app,
+        [*global_options, "digest", "--format", "json", "--out", str(digest_path)],
+    )
+    assert result.exit_code == 0, result.output
+    digest = json.loads(digest_path.read_text(encoding="utf-8"))
+    assert len(digest["opportunities"]) == 1
+    assert digest["opportunities"][0]["id"] == opportunity_id
+
+    result = runner.invoke(app, [*global_options, "digest"])
+    assert result.exit_code == 0, result.output
+    assert "新規の有益な提案なし" in result.output
+
+    result = runner.invoke(
+        app,
+        [
+            *global_options,
+            "feedback",
+            opportunity_id,
+            "--decision",
+            "accepted",
+            "--reason",
+            "連絡先 alice@example.com",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "-> accepted" in result.output
+    database = Database(data_dir / "agent-radar.db")
+    try:
+        stored = database.get_opportunity(opportunity_id)
+        assert stored is not None
+        assert stored.status == Status.accepted
+        feedback = database.list_feedback(opportunity_id)
+        assert len(feedback) == 1
+        assert feedback[0].reason is not None
+        assert "alice@example.com" not in feedback[0].reason
+    finally:
+        database.close()
+
+    handoff_path = tmp_path / "handoff.md"
+    result = runner.invoke(
+        app,
+        [*global_options, "handoff", opportunity_id, "--out", str(handoff_path)],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Handoff:" in handoff_path.read_text(encoding="utf-8")
+
+    result = runner.invoke(app, [*global_options, "purge", "--all", "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    dry_run = json.loads(result.output)
+    assert dry_run["dry_run"] is True
+    assert dry_run["counts"]["opportunities"] == 1
+
+    result = runner.invoke(app, [*global_options, "purge", "--all", "--yes", "--json"])
+    assert result.exit_code == 0, result.output
+    purged = json.loads(result.output)
+    assert purged["dry_run"] is False
+    assert purged["counts"]["observations"] == 2
+
+    result = runner.invoke(app, [*global_options, "list", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == []
+
+
+def test_cli_rejects_unknown_feedback_decision(tmp_path: Path, monkeypatch) -> None:
+    notes = _notes(tmp_path)
+    config_path, _data_dir = _write_config(tmp_path, notes)
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("agent_radar.cli.utcnow", lambda: now)
+    runner = CliRunner()
+    global_options = ["--config", str(config_path)]
+    result = runner.invoke(app, [*global_options, "scan", "--mock"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(app, [*global_options, "list", "--json"])
+    opportunity_id = json.loads(result.output)[0]["id"]
+
+    result = runner.invoke(
+        app,
+        [*global_options, "feedback", opportunity_id, "--decision", "invalid"],
+    )
+    assert result.exit_code == 1
+    assert "unknown decision" in result.output
