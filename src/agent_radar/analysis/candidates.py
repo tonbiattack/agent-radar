@@ -151,6 +151,9 @@ def build_analysis_input(db: Database, config: AppConfig, prepared_at: datetime)
             window.append(obs)
             window_ids.add(obs.id)
     terms_by_id = {obs.id: extract_terms(obs) for obs in window}
+    representative_by_hash: dict[str, Observation] = {}
+    for observation in sorted(window, key=lambda item: (item.collected_at, item.id)):
+        representative_by_hash.setdefault(observation.content_hash, observation)
 
     candidates: list[Candidate] = []
     seen_candidate_ids: set[str] = set()
@@ -158,10 +161,14 @@ def build_analysis_input(db: Database, config: AppConfig, prepared_at: datetime)
     warnings: list[str] = []
     new_sorted = sorted(new_observations, key=lambda item: (item.collected_at, item.id), reverse=True)
     for new_obs in new_sorted:
+        representative = representative_by_hash.get(new_obs.content_hash)
+        if representative is not None and representative.id != new_obs.id:
+            warnings.append("duplicate observation content skipped during candidate generation")
+            continue
         new_terms = terms_by_id.get(new_obs.id, set())
         related: list[tuple[int, int, float, Observation, list[str]]] = []
         for other in window:
-            if other.id == new_obs.id:
+            if other.id == new_obs.id or other.content_hash == new_obs.content_hash:
                 continue
             shared = sorted(new_terms & terms_by_id.get(other.id, set()))
             same_repo = _same_repo(new_obs, other)

@@ -21,7 +21,7 @@ def test_scan_external_dsh_adapter_end_to_end(tmp_path: Path, monkeypatch) -> No
     fake_dsh.write_text(
         "import json, sys\n"
         "raw = sys.stdin.read()\n"
-        "data = json.loads(raw[raw.find('{'):])\n"
+        "data = json.loads(raw[raw.rfind('Input data:') + len('Input data:'):])\n"
         "observations = data.get('observations', [])\n"
         "opportunities = []\n"
         "if len(observations) >= 2:\n"

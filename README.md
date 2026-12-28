@@ -19,7 +19,7 @@ AI を作り直すのではなく、既存の AI エージェントに「何を�
 - **OSS 調査**: 公開 GitHub リポジトリを読み取り専用で検索し、比較付きの提案を作成します。Issue/PR は自動作成しません。
 - **オプトインの自動 OSS 調査**: 有効にした場合だけ、成功したスキャンの後に一般化した検索語で公開リポジトリを調べ、上限・キャッシュ・秘匿化を適用します。
 - **ローカル export の取り込み**: Notion / Google Drive の export や ai-context-sync のフォルダを、許可した root として取り込めます。
-- **ai-context-sync 形式**: front matter とチャット種別を保持し、生成された digest/handoff・同期ログ・`state.json` を除外して安全に再取り込みできます。
+- **ai-context-sync 形式**: front matter とチャット種別を保持し（front matter がない会話も取り込み）、生成された digest/handoff・同期ログ・`state.json` を除外して安全に再取り込みできます。健康・金融・勤務関連のファイル名は既定で除外し、`exclude_globs` で変更できます。
 - **運用ヘルスチェック**: `doctor` / `health` で最終成功スキャン、部分失敗、未レビュー件数、次回予定時刻を確認できます。
 - **agent-hub 連携**: 承認境界を保ったローカル outbox 兼バージョン付き JSON 契約。Slack やエージェント API へは直接送信しません。
 

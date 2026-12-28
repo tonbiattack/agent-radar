@@ -243,6 +243,29 @@ def test_cli_health_reports_review_and_partial_failure(tmp_path: Path, monkeypat
     assert degraded["latest_scan_partial"] is True
     assert degraded["latest_successful_scan"] is not None
 
+    database = Database(data_dir / "agent-radar.db")
+    try:
+        config, _ = load_config(config_path)
+        record_run(
+            database,
+            config,
+            started_at=now,
+            ended_at=now + timedelta(hours=2),
+            source_status={"local": {"ok": True, "errors": []}},
+            analyzer_status="failed",
+            warning_count=1,
+        )
+    finally:
+        database.close()
+
+    result = runner.invoke(app, [*global_options, "health", "--json"])
+    assert result.exit_code == 1, result.output
+    failed = json.loads(result.output)
+    assert failed["status"] == "degraded"
+    assert failed["latest_scan_status"] == "failed"
+    assert failed["latest_scan_partial"] is True
+    assert failed["latest_successful_scan"] is not None
+
 
 def test_cli_agent_hub_outbox_is_idempotent(tmp_path: Path, monkeypatch) -> None:
     notes = _notes(tmp_path)

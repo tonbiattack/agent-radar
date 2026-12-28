@@ -90,11 +90,10 @@ def validate_result_data(
         evidence_ids = list(dict.fromkeys(cleaned.evidence_ids))
         if not evidence_ids:
             raise AnalysisValidationError(f"{label}: evidence_ids must not be empty")
-        if cleaned.category in {Category.automation, Category.repeated_friction}:
-            if len(evidence_ids) < 2:
-                raise AnalysisValidationError(
-                    f"{label}: category {cleaned.category.value} requires at least two distinct observations"
-                )
+        if cleaned.category in {Category.automation, Category.repeated_friction} and len(evidence_ids) < 2:
+            raise AnalysisValidationError(
+                f"{label}: category {cleaned.category.value} requires at least two distinct observations"
+            )
         evidence: list[Evidence] = []
         for evidence_id in evidence_ids:
             prepared_item = prepared.evidence.get(evidence_id)
@@ -116,6 +115,13 @@ def validate_result_data(
                     quote=truncate_text(observation.text_redacted.strip(), 240),
                     content_hash=observation.content_hash,
                 )
+            )
+        if (
+            cleaned.category in {Category.automation, Category.repeated_friction}
+            and len({item.content_hash for item in evidence}) < 2
+        ):
+            raise AnalysisValidationError(
+                f"{label}: category {cleaned.category.value} requires at least two distinct evidence contents"
             )
         validated.append(ValidatedProposal(proposal=cleaned, evidence=evidence))
     return validated

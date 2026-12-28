@@ -30,7 +30,10 @@ env_passthrough = []
 - Windows で `command = ["dsh"]` の実体が `.cmd` / `.bat` の場合、agent-radar は `cmd.exe /d /c` 経由で起動します。`.ps1` の場合は `pwsh` または `powershell` の `-File` で起動します。いずれもシェル文字列を組み立てず、設定済みの引数リストだけを渡します。
 - DSH の起動環境にはモデルプロバイダーの認証情報が必要です。認証情報は agent-radar の設定ファイルへ書かず、DSH が通常使う環境変数や DSH の設定で管理してください。子プロセスには既定では `PATH` など最小限の環境変数だけを渡します。認証情報を環境変数で渡す場合は、その変数名を `analysis.external.env_passthrough` に明示してください（例: `env_passthrough = ["DEEPSEEK_API_KEY"]`）。設定ファイルに値そのものは書きません。
 - 分析入力には、収集元の本文と候補が未信頼データとして含まれます。送信前に `scan --external` がプレビューを表示し、確認なしでは送信しません。スケジュール実行で送る場合は `--scheduled --yes` を明示します。
-- 実モデルを使ったエンドツーエンドの品質確認は、このリポジトリのテストでは行っていません。テストはモックした CLI 出力で、成功・不完全ターン・不正 NDJSON・非ゼロ終了・最終イベント欠落・非 JSON 応答・出力上限を検証します。DSH のバージョンアップで CLI 仕様が変わった場合は、`src/agent_radar/analysis/external.py` と本ドキュメントを更新してください。
+- 2026-12-28 に DSH 0.2.2-rc.5 の headless profile、読み取り専用・承認なしの設定で実モデル E2E を確認しました。検証では OpenKodo の `deepseek-v4.1-flash-1214` を一時的な `--patch` で有効にし、認証情報は DSH 側の credential store（`OPENKODO_API_KEY` 参照）に置きました。API キーの値は agent-radar の設定・リポジトリ・テストに保存していません。結果は合成 fixture の `scan --external` で提案 1 件を保存し、`list` / `show` / `digest` / `feedback` / `handoff` まで人間承認を挟んで確認しています。
+- 通常の CLI 動作では、DSH headless の既定権限が保存済み credential store を読まない場合があります。その場合は DSH の公式な設定方法で credentials/authorization と認証情報を有効にしてください。agent-radar はモデル名や API キーを推測しません。
+- CI とリポジトリのテストはモックした CLI 出力で、成功・不完全ターン・不正 NDJSON・非ゼロ終了・最終イベント欠落・非 JSON 応答・timeout・出力上限を検証します。実モデルの E2E はローカル acceptance のみで、DSH のバージョンアップで CLI 仕様が変わった場合は `src/agent_radar/analysis/external.py` と本ドキュメントを更新してください。
+- 入力には明示的な出力スキーマと根拠ルールを含めます。DSH が返した JSON は、実行後に `validate_result_data` のスキーマ・evidence・重複ルールを通らない限り保存しません。
 
 外部 CLI が利用できない場合も、手動 exchange は常に使えます。
 
@@ -65,6 +68,17 @@ $action = New-ScheduledTaskAction -Execute "uv" `
 $trigger = New-ScheduledTaskTrigger -Daily -At "08:00"
 Register-ScheduledTask -TaskName "agent-radar-daily" -Action $action -Trigger $trigger
 ```
+
+- 登録したタスクは `Get-ScheduledTask -TaskName "agent-radar-daily"` と
+  `Get-ScheduledTaskInfo -TaskName "agent-radar-daily"` で状態・最終結果・次回予定を確認できます。
+- 停止・削除は次のとおりです。検証用タスクは 3 回実行した後に削除しました。
+
+```powershell
+Disable-ScheduledTask -TaskName "agent-radar-daily"
+Unregister-ScheduledTask -TaskName "agent-radar-daily" -Confirm:$false
+```
+
+- 2026-12-28 の acceptance では、一時的な Python 3.13 venv の `agent-radar.exe` を実行ファイルにして `--config ... scan --mock --scheduled --json` を登録し、3 回連続で `LastTaskResult = 0` を確認しました。検証後は上記でタスクを削除し、`agent-radar-daily` は残していません。
 
 Linux/WSL の cron 例:
 
@@ -112,9 +126,10 @@ extensions = [".md", ".markdown", ".jsonl"]
 ```
 
 - 読み取れる形式は UTF-8 の Markdown（`.md`, `.markdown`）と JSONL です。Notion の Markdown export のうち `.md` ページはそのまま取り込めます。Notion のデータベース CSV は未対応です。ai-context-sync の Markdown はそのまま取り込めます。Google Drive は `.md` / `.jsonl` へ export したフォルダを指定してください。バイナリ docx などは読みません。
-- `sensitivity = "sensitive"` の root は `privacy.allow_sensitive_sources = true` にしない限り丸ごとスキップされます。
-- ai-context-sync の root では、Markdown の front matter（`title`, `source`, `doc_id`, `format`, `drive_modified`, `occurred_at` など）を observation のメタデータへ取り込み、`source_uri` に元の Markdown とアンカーを残します。ファイル形式が `markdown` 以外、または同期状態を表す `state.json`、`logs/`、生成された `digest` / `handoff` は読みません。`skip_generated_files = true` で agent-radar が生成したファイルも除外します。
-- 同じチャット内容が ChatGPT / Muse / DSH など複数の会話フォルダに存在する場合は、重複 observation として `doctor` / `health` に件数を表示します。削除・改変されたファイルは内容ハッシュで検出し、次回の取り込みで古い observation を無効化します。
+- `sensitivity = "sensitive"` の root は `privacy.allow_sensitive_sources = true` にしない限り丸ごとスキップされます。既定では健康・医療・金融・給与・勤務先などを連想させるファイル名も `exclude_globs` で除外します。この判定は名前ベースの補助であり、完全なデータ分類ではありません。自分の命名規則に合わせて `exclude_globs` を置き換えてください（既定を無効にする場合は `exclude_globs = []`）。
+- ai-context-sync の root では `conversations/` と `AGENTS.md` を入口にします。Markdown に front matter（`title`, `source`, `doc_id`, `format`, `drive_modified`, `occurred_at` など）があれば observation のメタデータへ取り込み、ない場合も通常の Markdown として読みます。`source_uri` に元ファイルの相対パスとアンカーを残します。実フォルダの出力形式が front matter を持たない場合や `state.json` が root にない場合も取り込めるよう、`state.json` を必須の検出条件にしていません。
+- ファイル形式が `markdown` 以外、同期状態を表す `state.json`、`logs/`、生成された `digest` / `handoff` は読みません。`skip_generated_files = true` で agent-radar が生成したファイルも除外します。
+- 同じチャット内容が ChatGPT / Muse / DSH など複数の会話フォルダに存在する場合は、重複 observation として `doctor` / `health` に件数を表示します。analysis 側でも同じ本文・根拠が重複提案にならないよう、observation 内容の重複を判定します。削除・改変されたファイルは内容ハッシュで検出し、次回の取り込みで古い observation を無効化します。
 - 明示した root の外、シンボリックリンク、秘密情報らしいファイル名は読みません。内容は内容ハッシュで差分検出し、再実行しても同じ observation を重複登録しません。ファイルが変わった場合は古い observation を無効化して置き換えます。
 - 根拠は `source_id`、`source_uri`、`metadata.root`、`metadata.path`、行番号・セクション、`locator` から元ファイルへ辿れます。
 - Notion/Google Drive の OAuth、公式 API のスキーマ、ネットワーク同期は未検証のため実装していません。必要になった時点で API の可用性と認可要件を確認してから追加します。
@@ -157,9 +172,9 @@ uv run agent-radar agent-hub --json
 | 公開 GitHub の読み取り収集 | 実装済み |
 | 公開 GitHub リポジトリ検索（OSS discovery） | 実装済み |
 | 自動 OSS 調査（オプトイン） | 実装済み（モック検索で検証、実 API の継続運用は未検証） |
-| DSH headless 外部アナライザー | 実装済み（モック CLI で検証、実モデル E2E は未検証） |
-| 定期実行の排他ロック・ヘルスチェック | 実装済み（OS タスクスケジューラへの実登録は未実施） |
-| ai-context-sync 形式の取り込み | 実装済み（fixture で検証、実データの人手評価は未実施） |
+| DSH headless 外部アナライザー | 実装済み（モック CLI で CI 検証、実 DSH 0.2.2-rc.5 / OpenKodo モデルで acceptance 確認済み） |
+| 定期実行の排他ロック・ヘルスチェック | 実装済み（Windows タスクスケジューラで実登録・3 回実行を確認、検証後削除） |
+| ai-context-sync 形式の取り込み | 実装済み（fixture と実フォルダのローカル trial で確認。5 件の判定はオーナーが AI 推奨に委任し全件却下） |
 | Notion export / Google Drive export / ai-context-sync フォルダ | ローカル root として取り込み可能 |
 | agent-hub ローカル outbox 契約 | 実装済み（契約テストあり、実 agent-hub との結合は未実施） |
 | Notion API / Google Drive API | 未実装・未検証 |

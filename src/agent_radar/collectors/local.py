@@ -254,7 +254,7 @@ class LocalCollector(Collector):
         front_matter, body, line_offset = _parse_front_matter(text)
         if config.collectors.local.skip_generated_files and _is_generated_agent_radar(body, front_matter):
             return [], []
-        context_metadata, context_uri, occurred_at = _context_metadata(front_matter)
+        context_metadata, context_uri, occurred_at = _context_metadata(front_matter, rel_path)
         observations: list[Observation] = []
         sections: list[tuple[str, list[tuple[int, str]]]] = []
         heading_stack: list[tuple[int, str]] = []
@@ -405,11 +405,9 @@ def _slugify(value: str) -> str:
 
 
 def _is_ai_context_root(root: Path) -> bool:
-    return (
-        (root / "state.json").is_file()
-        and (root / "AGENTS.md").is_file()
-        and (root / "conversations").is_dir()
-    )
+    # state.json is kept by ai-context-sync's own state directory, not necessarily
+    # next to the synced Markdown files. AGENTS.md and conversations/ identify the root.
+    return (root / "AGENTS.md").is_file() and (root / "conversations").is_dir()
 
 
 def _parse_front_matter(text: str) -> tuple[dict[str, str], str, int]:
@@ -432,7 +430,9 @@ def _parse_front_matter(text: str) -> tuple[dict[str, str], str, int]:
     return {}, text, 0
 
 
-def _context_metadata(front_matter: dict[str, str]) -> tuple[dict[str, Any], str | None, datetime | None]:
+def _context_metadata(
+    front_matter: dict[str, str], rel_path: str = ""
+) -> tuple[dict[str, Any], str | None, datetime | None]:
     if not front_matter:
         return {}, None, None
     metadata = {key: front_matter[key] for key in _FRONT_MATTER_KEYS if front_matter.get(key)}
@@ -442,7 +442,7 @@ def _context_metadata(front_matter: dict[str, str]) -> tuple[dict[str, Any], str
     doc_id = front_matter.get("doc_id")
     source_uri = None
     if source or doc_id:
-        source_uri = f"ai-context:{source or 'unknown'}/{doc_id or 'unknown'}"
+        source_uri = f"ai-context:{source or 'unknown'}/{doc_id or rel_path or 'unknown'}"
     occurred_at = None
     for key in ("created", "drive_modified", "synced_at"):
         raw = front_matter.get(key)
