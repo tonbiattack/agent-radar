@@ -115,7 +115,7 @@ def render_json(opportunities: list[Opportunity], config: AppConfig, now: dateti
             for opportunity in opportunities
         ],
     }
-    return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    return json.dumps(payload, ensure_ascii=True, indent=2, sort_keys=True) + "\n"
 
 
 def build_digest(
@@ -135,7 +135,7 @@ def build_digest(
                         "opportunities": [],
                         "message": EMPTY_MESSAGE,
                     },
-                    ensure_ascii=False,
+                    ensure_ascii=True,
                     indent=2,
                     sort_keys=True,
                 )

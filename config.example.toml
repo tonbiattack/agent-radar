@@ -15,9 +15,17 @@ enabled = false
 # Add "sensitivity = \"sensitive\"" only when you explicitly want sensitive material.
 # roots = [{ path = "notes", sensitivity = "normal" }]
 extensions = [".md", ".markdown", ".jsonl"]
-exclude_globs = []
+# Heuristic default exclusions for health/finance/work-related filenames.
+# Replace this list (for example with []) if your own naming needs it.
+exclude_globs = [
+  "*health*", "*medical*", "*garmin*", "*finance*", "*financial*", "*bank*",
+  "*tax*", "*salary*", "*payroll*", "*invoice*", "*insurance*",
+  "*健康*", "*医療*", "*病院*", "*金融*", "*家計*", "*給与*", "*確定申告*",
+  "*保険*", "*勤務*", "*仕事*", "*会社*", "*職場*", "*転職*",
+]
 max_file_bytes = 1000000
 max_observation_chars = 4000
+skip_generated_files = true
 
 [collectors.github]
 enabled = false

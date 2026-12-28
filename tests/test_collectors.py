@@ -209,6 +209,29 @@ def test_sensitive_source_requires_explicit_allowance(db: Database, tmp_path: Pa
     assert observation.sensitivity == "sensitive"
 
 
+def test_default_excludes_sensitive_work_and_health_files(
+    db: Database, tmp_path: Path, now: datetime
+) -> None:
+    root = tmp_path / "notes"
+    root.mkdir()
+    for name in ("health.md", "finance.md", "勤務先.md", "normal.md"):
+        (root / name).write_text(f"# {name}\n通常の自動化メモ\n", encoding="utf-8")
+
+    outcome = collect_sources(db, local_config(root), now)
+    paths = {item.metadata["path"] for item in db.list_observations(active_only=True)}
+    assert outcome.observation_count == 1
+    assert paths == {"normal.md"}
+
+    override = collect_sources(db, local_config(root, exclude_globs=[]), now)
+    assert override.observation_count == 3
+    assert {item.metadata["path"] for item in db.list_observations(active_only=True)} == {
+        "health.md",
+        "finance.md",
+        "勤務先.md",
+        "normal.md",
+    }
+
+
 def test_github_collector_first_and_incremental_sync(
     db: Database, now: datetime, monkeypatch: pytest.MonkeyPatch
 ) -> None:

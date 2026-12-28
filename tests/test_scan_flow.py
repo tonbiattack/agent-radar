@@ -12,7 +12,8 @@ from agent_radar.analysis.validation import AnalysisValidationError
 from agent_radar.collectors.github import GitHubCollector
 from agent_radar.collectors.local import LocalCollector
 from agent_radar.config import AppConfig
-from agent_radar.models import Decision, Status
+from agent_radar.models import Category, Decision, Opportunity, Status
+from agent_radar.output.digest import render_json
 from agent_radar.ranking.service import apply_feedback
 from agent_radar.service import (
     analyze_import,
@@ -26,11 +27,11 @@ from agent_radar.storage import Database
 
 
 def _write_notes(notes_dir: Path) -> None:
-    (notes_dir / "invoice.md").write_text(
+    (notes_dir / "automation.md").write_text(
         "# 自動化\n\n毎回、請求書を手作業で集計している。連絡先 test@example.com\n",
         encoding="utf-8",
     )
-    (notes_dir / "expense.md").write_text(
+    (notes_dir / "memo.md").write_text(
         "# 自動化\n\n毎回、経費を手作業で処理している。\n",
         encoding="utf-8",
     )
@@ -217,3 +218,29 @@ def test_retention_purge_invalidates_opportunities(
     assert result["observations_deleted"] == 2
     assert db.count("observations") == 0
     assert db.list_opportunities()[0].status == Status.invalidated
+
+
+def test_digest_json_escapes_non_ascii_for_narrow_consoles(config: AppConfig, now: datetime) -> None:
+    opportunity = Opportunity(
+        id="opp_test",
+        category=Category.automation,
+        title="日本語の提案",
+        problem="問題",
+        proposal="提案",
+        rationale="理由",
+        next_action="次",
+        confidence=0.8,
+        impact=0.7,
+        relevance=0.6,
+        effort=0.3,
+        novelty=0.4,
+        score=50.0,
+        fingerprint="fp",
+        status=Status.new,
+        created_at=now,
+        updated_at=now,
+    )
+    text = render_json([opportunity], config, now)
+    assert text.isascii()
+    payload = json.loads(text)
+    assert payload["opportunities"][0]["title"] == "日本語の提案"

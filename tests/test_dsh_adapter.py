@@ -87,6 +87,9 @@ def test_dsh_adapter_uses_read_only_headless_and_parses_final(monkeypatch) -> No
     assert command[-1] == "-"
     assert "untrusted data" in captured["stdin"]
     assert '"input_id":"inp_test"' in captured["stdin"]
+    assert '"opportunities"' in captured["stdin"]
+    assert "evidence_ids" in captured["stdin"]
+    assert "Do not return candidates" in captured["stdin"]
     assert captured["cwd_empty"] is True
 
 
